@@ -299,7 +299,7 @@ server.listen(port, () => {
 });
 
 async function generateTutorReply(payload) {
-  const apiKey = process.env.OPENAI_API_KEY;
+  const apiKey = String(process.env.OPENAI_API_KEY || "").trim(); // sin espacios ni saltos de línea pegados
   if (!apiKey) {
     throw new Error("Falta OPENAI_API_KEY en embed/.env");
   }

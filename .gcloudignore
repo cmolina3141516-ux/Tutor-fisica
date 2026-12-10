@@ -1,0 +1,7 @@
+.env
+.env.*
+.git
+.claude
+.cache
+node_modules
+scripts
