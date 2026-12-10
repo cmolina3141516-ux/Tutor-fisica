@@ -59,7 +59,11 @@ function createFirestoreClient({ projectId, databaseId = "(default)", credential
     }
     const text = await response.text();
     if (!response.ok) {
-      throw new Error(`Firestore devolvió ${response.status}: ${text.slice(0, 500)}`);
+      const error = new Error(`Firestore devolvió ${response.status}: ${text.slice(0, 500)}`);
+      error.status = response.status;
+      // ALREADY_EXISTS (409) o FAILED_PRECONDITION (400): otro proceso escribió antes.
+      error.conflict = response.status === 409 || /FAILED_PRECONDITION|ALREADY_EXISTS/.test(text);
+      throw error;
     }
     return text ? JSON.parse(text) : null;
   }
@@ -74,13 +78,31 @@ function createFirestoreClient({ projectId, databaseId = "(default)", credential
       return doc ? decodeFields(doc.fields) : null;
     },
 
+    // Igual que get, pero con la hora de la última escritura (para cambios protegidos con updateTime).
+    async getWithTime(collection, id) {
+      const doc = await request("GET", `${baseUrl}/${collection}/${encodeURIComponent(id)}`);
+      return doc ? { data: decodeFields(doc.fields), updateTime: doc.updateTime } : null;
+    },
+
     // Escribe varios cambios de forma atómica. Cada cambio:
     //   { collection, id, set: {...} }            reemplaza o crea (con merge: solo esos campos)
     //   { collection, id, set, merge: true }
     //   { collection, id, increment: { campo: n }, set?: {...} }  suma de forma atómica
+    //   { collection, id, delete: true }          borra
+    // Condiciones opcionales: exists: true|false, updateTime: "<hora de getWithTime>".
+    // Si una condición falla, nada se escribe y el error trae conflict = true.
     async commit(changes) {
       const writes = changes.map((change) => {
         const write = {};
+        if (change.exists !== undefined) {
+          write.currentDocument = { exists: Boolean(change.exists) };
+        } else if (change.updateTime) {
+          write.currentDocument = { updateTime: change.updateTime };
+        }
+        if (change.delete) {
+          write.delete = docName(change.collection, change.id);
+          return write;
+        }
         const fields = change.set || {};
         const fieldNames = Object.keys(fields);
         const hasIncrement = change.increment && Object.keys(change.increment).length > 0;
@@ -108,16 +130,25 @@ function createFirestoreClient({ projectId, databaseId = "(default)", credential
       await request("DELETE", `${baseUrl}/${collection}/${encodeURIComponent(id)}`);
     },
 
-    // Consulta por igualdad: where = { campo: valor, ... }. Devuelve [{ id, data }].
-    async queryEqual(collection, where, limit = 50) {
+    // Consulta por igualdad (where = { campo: valor }), con orden opcional. Devuelve [{ id, data }].
+    async queryEqual(collection, where, limit = 50, orderBy = null) {
       const filters = Object.entries(where).map(([field, value]) => ({
         fieldFilter: { field: { fieldPath: quoteFieldPath(field) }, op: "EQUAL", value: encodeValue(value) }
       }));
       const structuredQuery = {
         from: [{ collectionId: collection }],
-        where: filters.length === 1 ? filters[0] : { compositeFilter: { op: "AND", filters } },
         limit
       };
+      if (filters.length === 1) {
+        structuredQuery.where = filters[0];
+      } else if (filters.length > 1) {
+        structuredQuery.where = { compositeFilter: { op: "AND", filters } };
+      }
+      if (orderBy) {
+        structuredQuery.orderBy = [
+          { field: { fieldPath: quoteFieldPath(orderBy.field) }, direction: orderBy.desc ? "DESCENDING" : "ASCENDING" }
+        ];
+      }
       const rows = await request("POST", `${baseUrl}:runQuery`, { structuredQuery });
       return (rows || [])
         .filter((row) => row.document)
