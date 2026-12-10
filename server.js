@@ -2,6 +2,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { randomUUID, createHmac, timingSafeEqual } = require("crypto");
+const { createFirestoreClient } = require("./firestore");
 
 const rootDir = __dirname;
 const publicDir = path.join(rootDir, "public");
@@ -62,6 +63,20 @@ const ACCESS_LIMITS = {
 };
 const SUPABASE_URL = String(process.env.SUPABASE_URL || "").replace(/\/+$/, "");
 const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "");
+// Firestore (Google). Con FIRESTORE_PROJECT_ID los profesores guardan ahí el acceso y el uso.
+// En Cloud Run no hace falta clave (usa la identidad del servicio); en local, la ruta de la clave.
+const FIRESTORE_CONFIG = {
+  projectId: String(process.env.FIRESTORE_PROJECT_ID || "").trim(),
+  databaseId: String(process.env.FIRESTORE_DATABASE_ID || "(default)").trim(),
+  credentialsPath: String(process.env.FIRESTORE_CREDENTIALS_PATH || process.env.GOOGLE_APPLICATION_CREDENTIALS || "").trim(),
+  prefix: String(process.env.FIRESTORE_COLLECTION_PREFIX || "tutor_").trim()
+};
+const accessStore = createAccessStore();
+if (accessStore) {
+  console.log(`[acceso] Base de datos: ${accessStore.name}${accessStore.name === "firestore" ? ` (${FIRESTORE_CONFIG.projectId}, colecciones ${FIRESTORE_CONFIG.prefix}*)` : ""}.`);
+} else {
+  console.log("[acceso] Sin base de datos: acceso en memoria.");
+}
 
 const server = http.createServer(async (req, res) => {
   if (!req.url) {
@@ -3604,7 +3619,7 @@ async function callOpenAIResponses(apiKey, body) {
 
 let usageLogTableAvailable = true;
 
-// Registra los tokens reales de cada respuesta (consola de Render + tabla tutor_usage_log en Supabase).
+// Registra los tokens reales de cada respuesta (consola + tutor_usage_log en Firestore o Supabase).
 function logTokenUsage({ data, access, helpMode, isQuizMode, hadAttachment, impatienceDetected }) {
   const usage = data?.usage || {};
   const inputTokens = Number(usage.input_tokens || 0);
@@ -3632,11 +3647,11 @@ function logTokenUsage({ data, access, helpMode, isQuizMode, hadAttachment, impa
   };
   console.log(`[uso] ${JSON.stringify(record)}`);
 
-  if (!isSupabaseConfigured() || !usageLogTableAvailable) {
+  if (!isDatabaseConfigured() || !usageLogTableAvailable) {
     return;
   }
 
-  supabaseRequest("tutor_usage_log", { method: "POST", prefer: "return=minimal", body: record }).catch((error) => {
+  accessStore.logUsage(record).catch((error) => {
     const message = getErrorText(error);
     if (/404|42P01|does not exist|PGRST205/.test(message)) {
       usageLogTableAvailable = false;
@@ -3653,12 +3668,9 @@ async function chargeExtraEnergy(accessPayload, units) {
     return;
   }
 
-  if (isSupabaseConfigured()) {
-    const usage = await getSupabaseUsageRecord(code);
-    await upsertSupabaseUsage(code, {
-      sessions_count: usage.sessions_count,
-      messages_count: usage.messages_count + units
-    });
+  if (isDatabaseConfigured()) {
+    const usage = await accessStore.getUsage(code, getAccessDayKey());
+    await accessStore.addUsage(code, getAccessDayKey(), usage, { sessions: 0, messages: units });
     return;
   }
 
@@ -4264,8 +4276,8 @@ function getSubjectMode() {
 }
 
 async function startTutorAccessSession(rawCode, rawSessionId) {
-  if (isSupabaseConfigured()) {
-    return startSupabaseAccessSession(rawCode, rawSessionId);
+  if (isDatabaseConfigured()) {
+    return startDbAccessSession(rawCode, rawSessionId);
   }
 
   return startMemoryTutorAccessSession(rawCode, rawSessionId);
@@ -4314,8 +4326,8 @@ function startMemoryTutorAccessSession(rawCode, rawSessionId) {
 }
 
 async function registerAccessMessage(accessPayload, units = 1) {
-  if (isSupabaseConfigured()) {
-    return registerSupabaseAccessMessage(accessPayload, units);
+  if (isDatabaseConfigured()) {
+    return registerDbAccessMessage(accessPayload, units);
   }
 
   return registerMemoryAccessMessage(accessPayload, units);
@@ -4359,8 +4371,8 @@ function registerMemoryAccessMessage(accessPayload, units = 1) {
 }
 
 async function endTutorAccessSession(rawCode, rawSessionId) {
-  if (isSupabaseConfigured()) {
-    await endSupabaseAccessSession(rawCode, rawSessionId);
+  if (isDatabaseConfigured()) {
+    await endDbAccessSession(rawCode, rawSessionId);
     return;
   }
 
@@ -4397,7 +4409,7 @@ const NOVA_PASS = {
   maxSessionsPerDay: Number(process.env.NOVA_MAX_SESSIONS_PER_DAY || 10)
 };
 const novaUsedPasses = new Map(); // jti -> exp (segundos), para que un pase sirva una sola vez
-const novaMemoryCodes = new Map(); // código Nova -> vence (ms), solo sin Supabase
+const novaMemoryCodes = new Map(); // código Nova -> vence (ms), solo sin base de datos
 const NOVA_PASS_ERROR = "Este enlace de Nova School ya venció o no es válido. Vuelve a Nova School y abre de nuevo a tu profesor.";
 
 function getNovaSecret() {
@@ -4597,27 +4609,20 @@ async function startNovaAccessSession(rawPass, rawSessionId) {
 
   const code = buildNovaAccessCode(pass.sub);
   const expiresAt = new Date(Date.now() + NOVA_PASS.codeTtlMs);
-  if (isSupabaseConfigured()) {
+  if (isDatabaseConfigured()) {
     // Fila propia en access_codes (sin correo ni apellidos). No toca is_active: si Carlos desactiva
     // el código, sigue desactivado.
-    await supabaseRequest("access_codes?on_conflict=code", {
-      method: "POST",
-      prefer: "resolution=merge-duplicates",
-      body: {
-        code,
-        tutor_prefix: pass.tutorPrefix,
-        student_name: pass.name || null,
-        grade: pass.grade || null,
-        expires_at: expiresAt.toISOString(),
-        max_sessions_per_day: NOVA_PASS.maxSessionsPerDay,
-        notes: "Nova School"
-      }
+    await accessStore.saveNovaCode({
+      code,
+      tutor_prefix: pass.tutorPrefix,
+      student_name: pass.name || null,
+      grade: pass.grade || null,
+      expires_at: expiresAt.toISOString(),
+      max_sessions_per_day: NOVA_PASS.maxSessionsPerDay,
+      notes: "Nova School"
     });
     // Un pase nuevo gana: cierra la sesión anterior del mismo estudiante (como en Nova School).
-    await supabaseRequest(`access_sessions?code=eq.${encodeURIComponent(code)}&is_active=eq.true`, {
-      method: "PATCH",
-      body: { is_active: false, ended_at: new Date().toISOString() }
-    });
+    await accessStore.endAllSessions(code, new Date().toISOString());
   } else {
     novaMemoryCodes.set(code, expiresAt.getTime());
     const record = getAccessUsageRecord(code);
@@ -4679,8 +4684,13 @@ function validateTutorAccessCode(rawCode) {
   return { valid: true, code, tutorPrefix: expectedPrefix };
 }
 
-async function startSupabaseAccessSession(rawCode, rawSessionId) {
-  const baseValidation = await validateSupabaseAccessCode(rawCode);
+// ---------------------------------------------------------------------------
+// Acceso con base de datos: Firestore (Google) o Supabase (anterior).
+// Ambas guardan lo mismo: códigos, sesiones, energía diaria y registro de uso.
+// La lógica es una sola; cada base solo implementa leer y escribir (accessStore).
+// ---------------------------------------------------------------------------
+async function startDbAccessSession(rawCode, rawSessionId) {
+  const baseValidation = await validateDbAccessCode(rawCode);
   if (!baseValidation.valid) {
     return baseValidation;
   }
@@ -4688,7 +4698,7 @@ async function startSupabaseAccessSession(rawCode, rawSessionId) {
   const now = new Date();
   const sessionId = normalizeSessionId(rawSessionId) || randomUUID();
   const limits = getAccessLimitsFromCodeRow(baseValidation.record);
-  const activeSessions = await getSupabaseActiveSessions(baseValidation.code, now);
+  const activeSessions = await getDbActiveSessions(baseValidation.code, now);
   const otherActiveSession = activeSessions.find((session) => session.id !== sessionId);
   if (otherActiveSession) {
     return {
@@ -4697,7 +4707,7 @@ async function startSupabaseAccessSession(rawCode, rawSessionId) {
     };
   }
 
-  const usage = await getSupabaseUsageRecord(baseValidation.code);
+  const usage = await accessStore.getUsage(baseValidation.code, getAccessDayKey());
   const hasCurrentActiveSession = activeSessions.some((session) => session.id === sessionId);
   if (!hasCurrentActiveSession && usage.sessions_count >= limits.maxSessionsPerDay) {
     return {
@@ -4708,12 +4718,9 @@ async function startSupabaseAccessSession(rawCode, rawSessionId) {
 
   const nextUsage = hasCurrentActiveSession
     ? usage
-    : await upsertSupabaseUsage(baseValidation.code, {
-        sessions_count: usage.sessions_count + 1,
-        messages_count: usage.messages_count
-      });
+    : await accessStore.addUsage(baseValidation.code, getAccessDayKey(), usage, { sessions: 1, messages: 0 });
 
-  await upsertSupabaseSession({
+  await accessStore.saveSession({
     id: sessionId,
     code: baseValidation.code,
     started_at: hasCurrentActiveSession ? undefined : now.toISOString(),
@@ -4728,7 +4735,7 @@ async function startSupabaseAccessSession(rawCode, rawSessionId) {
     code: baseValidation.code,
     sessionId,
     tutorPrefix: baseValidation.tutorPrefix,
-    limits: buildSupabaseLimitSummary(nextUsage, limits, now),
+    limits: buildDbLimitSummary(nextUsage, limits, now),
     student: {
       name: String(baseValidation.record?.student_name || "").trim().split(/\s+/)[0].slice(0, 40),
       grade: recordGrade ? recordGrade[1] : ""
@@ -4736,10 +4743,10 @@ async function startSupabaseAccessSession(rawCode, rawSessionId) {
   };
 }
 
-async function registerSupabaseAccessMessage(accessPayload, units = 1) {
+async function registerDbAccessMessage(accessPayload, units = 1) {
   const code = normalizeAccessCode(accessPayload?.code);
   const sessionId = normalizeSessionId(accessPayload?.session_id);
-  const baseValidation = await validateSupabaseAccessCode(code);
+  const baseValidation = await validateDbAccessCode(code);
   if (!baseValidation.valid) {
     return { valid: false, error: "Tu acceso no está autorizado. Ingresa nuevamente tu código." };
   }
@@ -4750,7 +4757,7 @@ async function registerSupabaseAccessMessage(accessPayload, units = 1) {
 
   const now = new Date();
   const limits = getAccessLimitsFromCodeRow(baseValidation.record);
-  const activeSessions = await getSupabaseActiveSessions(baseValidation.code, now);
+  const activeSessions = await getDbActiveSessions(baseValidation.code, now);
   const currentSession = activeSessions.find((session) => session.id === sessionId);
   if (!currentSession) {
     return {
@@ -4759,7 +4766,7 @@ async function registerSupabaseAccessMessage(accessPayload, units = 1) {
     };
   }
 
-  const usage = await getSupabaseUsageRecord(baseValidation.code);
+  const usage = await accessStore.getUsage(baseValidation.code, getAccessDayKey());
   if (usage.messages_count + units > limits.maxMessagesPerDay) {
     return {
       valid: false,
@@ -4767,42 +4774,32 @@ async function registerSupabaseAccessMessage(accessPayload, units = 1) {
     };
   }
 
-  const nextUsage = await upsertSupabaseUsage(baseValidation.code, {
-    sessions_count: usage.sessions_count,
-    messages_count: usage.messages_count + units
-  });
-  await patchSupabaseSession(sessionId, {
+  const nextUsage = await accessStore.addUsage(baseValidation.code, getAccessDayKey(), usage, { sessions: 0, messages: units });
+  await accessStore.updateSession(sessionId, {
     last_seen_at: now.toISOString(),
     is_active: true
   });
 
-  return { valid: true, limits: buildSupabaseLimitSummary(nextUsage, limits, now) };
+  return { valid: true, limits: buildDbLimitSummary(nextUsage, limits, now) };
 }
 
-async function endSupabaseAccessSession(rawCode, rawSessionId) {
+async function endDbAccessSession(rawCode, rawSessionId) {
   const code = normalizeAccessCode(rawCode);
   const sessionId = normalizeSessionId(rawSessionId);
   if (!code || !sessionId) {
     return;
   }
 
-  await supabaseRequest(`access_sessions?id=eq.${encodeURIComponent(sessionId)}&code=eq.${encodeURIComponent(code)}`, {
-    method: "PATCH",
-    body: {
-      is_active: false,
-      ended_at: new Date().toISOString()
-    }
-  });
+  await accessStore.endSession(code, sessionId, new Date().toISOString());
 }
 
-async function validateSupabaseAccessCode(rawCode) {
+async function validateDbAccessCode(rawCode) {
   const code = normalizeAccessCode(rawCode);
   if (!code) {
     return { valid: false, error: "Escribe tu código de acceso." };
   }
 
-  const rows = await supabaseRequest(`access_codes?code=eq.${encodeURIComponent(code)}&select=*`);
-  const record = Array.isArray(rows) ? rows[0] : null;
+  const record = await accessStore.getCode(code);
   if (!record) {
     return { valid: false, error: "Este código no existe o no está autorizado." };
   }
@@ -4824,10 +4821,8 @@ async function validateSupabaseAccessCode(rawCode) {
   return { valid: true, code, tutorPrefix, record };
 }
 
-async function getSupabaseActiveSessions(code, now) {
-  const sessions = await supabaseRequest(
-    `access_sessions?code=eq.${encodeURIComponent(code)}&is_active=eq.true&select=id,last_seen_at`
-  );
+async function getDbActiveSessions(code, now) {
+  const sessions = await accessStore.listActiveSessions(code);
   const active = [];
   for (const session of sessions || []) {
     const lastSeenAt = new Date(session.last_seen_at || 0).getTime();
@@ -4836,66 +4831,13 @@ async function getSupabaseActiveSessions(code, now) {
       continue;
     }
 
-    await patchSupabaseSession(session.id, {
+    await accessStore.updateSession(session.id, {
       is_active: false,
       ended_at: now.toISOString()
     });
   }
 
   return active;
-}
-
-async function getSupabaseUsageRecord(code) {
-  const usageDate = getAccessDayKey();
-  const rows = await supabaseRequest(
-    `access_usage?code=eq.${encodeURIComponent(code)}&usage_date=eq.${usageDate}&select=*`
-  );
-  const existing = Array.isArray(rows) ? rows[0] : null;
-  if (existing) {
-    return {
-      code,
-      usage_date: usageDate,
-      sessions_count: Number(existing.sessions_count || 0),
-      messages_count: Number(existing.messages_count || 0)
-    };
-  }
-
-  return upsertSupabaseUsage(code, {
-    sessions_count: 0,
-    messages_count: 0
-  });
-}
-
-async function upsertSupabaseUsage(code, usage) {
-  const usageDate = getAccessDayKey();
-  const payload = {
-    code,
-    usage_date: usageDate,
-    sessions_count: Number(usage.sessions_count || 0),
-    messages_count: Number(usage.messages_count || 0)
-  };
-  await supabaseRequest("access_usage?on_conflict=code,usage_date", {
-    method: "POST",
-    prefer: "resolution=merge-duplicates",
-    body: payload
-  });
-  return payload;
-}
-
-async function upsertSupabaseSession(session) {
-  const payload = Object.fromEntries(Object.entries(session).filter(([, value]) => value !== undefined));
-  await supabaseRequest("access_sessions?on_conflict=id", {
-    method: "POST",
-    prefer: "resolution=merge-duplicates",
-    body: payload
-  });
-}
-
-async function patchSupabaseSession(sessionId, payload) {
-  await supabaseRequest(`access_sessions?id=eq.${encodeURIComponent(sessionId)}`, {
-    method: "PATCH",
-    body: payload
-  });
 }
 
 function getAccessLimitsFromCodeRow(record) {
@@ -4905,7 +4847,7 @@ function getAccessLimitsFromCodeRow(record) {
   };
 }
 
-function buildSupabaseLimitSummary(usage, limits, now) {
+function buildDbLimitSummary(usage, limits, now) {
   return {
     sessionsToday: usage.sessions_count,
     maxSessionsPerDay: limits.maxSessionsPerDay,
@@ -4913,6 +4855,188 @@ function buildSupabaseLimitSummary(usage, limits, now) {
     maxMessagesPerDay: limits.maxMessagesPerDay,
     activeSessionExpiresAt: new Date(now.getTime() + ACCESS_LIMITS.activeSessionTtlMs).toISOString()
   };
+}
+
+// Supabase (anterior). Se conserva mientras dure la migración a Google.
+function createSupabaseAccessStore() {
+  return {
+    name: "supabase",
+    async getCode(code) {
+      const rows = await supabaseRequest(`access_codes?code=eq.${encodeURIComponent(code)}&select=*`);
+      return Array.isArray(rows) ? rows[0] || null : null;
+    },
+    async listActiveSessions(code) {
+      return (
+        (await supabaseRequest(
+          `access_sessions?code=eq.${encodeURIComponent(code)}&is_active=eq.true&select=id,last_seen_at`
+        )) || []
+      );
+    },
+    async saveSession(session) {
+      const payload = Object.fromEntries(Object.entries(session).filter(([, value]) => value !== undefined));
+      await supabaseRequest("access_sessions?on_conflict=id", {
+        method: "POST",
+        prefer: "resolution=merge-duplicates",
+        body: payload
+      });
+    },
+    async updateSession(sessionId, payload) {
+      await supabaseRequest(`access_sessions?id=eq.${encodeURIComponent(sessionId)}`, { method: "PATCH", body: payload });
+    },
+    async endSession(code, sessionId, endedAt) {
+      await supabaseRequest(`access_sessions?id=eq.${encodeURIComponent(sessionId)}&code=eq.${encodeURIComponent(code)}`, {
+        method: "PATCH",
+        body: { is_active: false, ended_at: endedAt }
+      });
+    },
+    async endAllSessions(code, endedAt) {
+      await supabaseRequest(`access_sessions?code=eq.${encodeURIComponent(code)}&is_active=eq.true`, {
+        method: "PATCH",
+        body: { is_active: false, ended_at: endedAt }
+      });
+    },
+    async getUsage(code, usageDate) {
+      const rows = await supabaseRequest(
+        `access_usage?code=eq.${encodeURIComponent(code)}&usage_date=eq.${usageDate}&select=*`
+      );
+      const existing = Array.isArray(rows) ? rows[0] : null;
+      return {
+        sessions_count: Number(existing?.sessions_count || 0),
+        messages_count: Number(existing?.messages_count || 0)
+      };
+    },
+    async addUsage(code, usageDate, current, delta) {
+      const payload = {
+        code,
+        usage_date: usageDate,
+        sessions_count: Number(current.sessions_count || 0) + Number(delta.sessions || 0),
+        messages_count: Number(current.messages_count || 0) + Number(delta.messages || 0)
+      };
+      await supabaseRequest("access_usage?on_conflict=code,usage_date", {
+        method: "POST",
+        prefer: "resolution=merge-duplicates",
+        body: payload
+      });
+      return payload;
+    },
+    async saveNovaCode(row) {
+      await supabaseRequest("access_codes?on_conflict=code", {
+        method: "POST",
+        prefer: "resolution=merge-duplicates",
+        body: row
+      });
+    },
+    async logUsage(record) {
+      await supabaseRequest("tutor_usage_log", { method: "POST", prefer: "return=minimal", body: record });
+    }
+  };
+}
+
+// Firestore (Google, proyecto de Nova School). Colecciones con prefijo (por defecto «tutor_»):
+//   tutor_access_codes/{código}            lo mismo que access_codes
+//   tutor_access_sessions/{id de sesión}   lo mismo que access_sessions
+//   tutor_access_usage/{código}_{fecha}    energía del día (contadores con suma atómica)
+//   tutor_usage_log/{automático}           tokens y costo por respuesta
+function createFirestoreAccessStore() {
+  const db = createFirestoreClient({
+    projectId: FIRESTORE_CONFIG.projectId,
+    databaseId: FIRESTORE_CONFIG.databaseId,
+    credentialsPath: FIRESTORE_CONFIG.credentialsPath
+  });
+  const col = (name) => `${FIRESTORE_CONFIG.prefix}${name}`;
+  const usageId = (code, usageDate) => `${code}_${usageDate}`;
+  const toIso = (value) => (value instanceof Date ? value.toISOString() : value);
+
+  return {
+    name: "firestore",
+    async getCode(code) {
+      const row = await db.get(col("access_codes"), code);
+      return row ? { ...row, code, expires_at: toIso(row.expires_at) } : null;
+    },
+    async listActiveSessions(code) {
+      const rows = await db.queryEqual(col("access_sessions"), { code, is_active: true });
+      return rows.map((row) => ({ id: row.id, last_seen_at: toIso(row.data.last_seen_at) }));
+    },
+    async saveSession(session) {
+      const data = { ...session };
+      delete data.id;
+      for (const key of ["started_at", "last_seen_at", "ended_at"]) {
+        if (data[key]) data[key] = new Date(data[key]);
+      }
+      await db.commit([{ collection: col("access_sessions"), id: session.id, set: data, merge: true }]);
+    },
+    async updateSession(sessionId, payload) {
+      const data = { ...payload };
+      for (const key of ["last_seen_at", "ended_at"]) {
+        if (data[key]) data[key] = new Date(data[key]);
+      }
+      await db.commit([{ collection: col("access_sessions"), id: sessionId, set: data, merge: true }]);
+    },
+    async endSession(code, sessionId, endedAt) {
+      const row = await db.get(col("access_sessions"), sessionId);
+      if (!row || row.code !== code) {
+        return;
+      }
+      await this.updateSession(sessionId, { is_active: false, ended_at: endedAt });
+    },
+    async endAllSessions(code, endedAt) {
+      const rows = await db.queryEqual(col("access_sessions"), { code, is_active: true });
+      if (rows.length) {
+        await db.commit(
+          rows.map((row) => ({
+            collection: col("access_sessions"),
+            id: row.id,
+            set: { is_active: false, ended_at: new Date(endedAt) },
+            merge: true
+          }))
+        );
+      }
+    },
+    async getUsage(code, usageDate) {
+      const row = await db.get(col("access_usage"), usageId(code, usageDate));
+      return {
+        sessions_count: Number(row?.sessions_count || 0),
+        messages_count: Number(row?.messages_count || 0)
+      };
+    },
+    async addUsage(code, usageDate, current, delta) {
+      await db.commit([
+        {
+          collection: col("access_usage"),
+          id: usageId(code, usageDate),
+          set: { code, usage_date: usageDate, updated_at: new Date() },
+          increment: { sessions_count: delta.sessions || 0, messages_count: delta.messages || 0 }
+        }
+      ]);
+      return {
+        sessions_count: Number(current.sessions_count || 0) + Number(delta.sessions || 0),
+        messages_count: Number(current.messages_count || 0) + Number(delta.messages || 0)
+      };
+    },
+    async saveNovaCode(row) {
+      const data = { ...row, expires_at: new Date(row.expires_at), updated_at: new Date() };
+      delete data.code;
+      // merge: no toca is_active ni otros campos que Carlos haya cambiado a mano.
+      await db.commit([{ collection: col("access_codes"), id: row.code, set: data, merge: true }]);
+    },
+    async logUsage(record) {
+      await db.add(col("usage_log"), { ...record, created_at: new Date() });
+    }
+  };
+}
+
+function createAccessStore() {
+  const choice = String(process.env.ACCESS_STORE || "").trim().toLowerCase();
+  if (choice === "memory") {
+    return null;
+  }
+  if (choice === "firestore" || (!choice && FIRESTORE_CONFIG.projectId)) {
+    return createFirestoreAccessStore();
+  }
+  if (choice === "supabase" || (!choice && SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY)) {
+    return createSupabaseAccessStore();
+  }
+  return null;
 }
 
 async function supabaseRequest(pathname, options = {}) {
@@ -4940,8 +5064,8 @@ async function supabaseRequest(pathname, options = {}) {
   return text ? JSON.parse(text) : null;
 }
 
-function isSupabaseConfigured() {
-  return Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
+function isDatabaseConfigured() {
+  return Boolean(accessStore);
 }
 
 function getAccessUsageRecord(code) {

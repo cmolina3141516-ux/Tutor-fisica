@@ -124,8 +124,7 @@ Tamaño máximo 5 MB.
 - **Energía diaria**: la columna `max_messages_per_day` del código funciona como cupo de energía.
   Un mensaje cuesta 1, un mensaje con archivo cuesta 4 (1 + `ENERGY_COST_ATTACHMENT`) y una imagen generada suma 8 (`ENERGY_COST_GENERATED_IMAGE`).
   Las gráficas matemáticas en SVG no consumen energía adicional.
-- Cada respuesta registra tokens y costo estimado en los logs de Render (`[uso] {...}`) y, si existe, en la tabla `tutor_usage_log` de Supabase.
-  Ejecuta de nuevo `supabase-schema.sql` para crearla.
+- Cada respuesta registra tokens y costo estimado en los logs del servidor (`[uso] {...}`) y en la base de datos: la colección `tutor_usage_log` de Firestore (con `FIRESTORE_PROJECT_ID`) o la tabla `tutor_usage_log` de Supabase (anterior; se crea con `supabase-schema.sql`).
 
 Variables opcionales: `HISTORY_MAX_MESSAGES`, `HISTORY_MAX_CHARS`, `OPENAI_REASONING_EFFORT`, `UPLOAD_MAX_BYTES`,
 `UPLOAD_MAX_PDF_PAGES`, `PRICE_INPUT_PER_M`, `PRICE_CACHED_INPUT_PER_M`, `PRICE_OUTPUT_PER_M`.
