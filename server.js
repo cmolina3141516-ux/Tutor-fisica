@@ -78,6 +78,60 @@ if (accessStore) {
   console.log("[acceso] Sin base de datos: acceso en memoria.");
 }
 
+// Mudanza a Google (Cloud Run). En Render, cada profesor redirige a su dirección nueva: así los enlaces
+// viejos que ya recibieron los compradores siguen funcionando. Solo se activa en los servicios de Render
+// de esta lista (no en tutor-julian-prueba ni en tutor-matematicas, que se apagan) o con MUDADO_A.
+const MOVED_HOSTS = {
+  "tutor-fisica.onrender.com": "https://tutor-julian-605963376380.us-central1.run.app",
+  "tutor-naturales.onrender.com": "https://tutor-andres-605963376380.us-central1.run.app",
+  "tutor-sociales.onrender.com": "https://tutor-laura-605963376380.us-central1.run.app",
+  "tutor-emily.onrender.com": "https://tutor-emily-605963376380.us-central1.run.app",
+  "tutor-felipe.onrender.com": "https://tutor-felipe-605963376380.us-central1.run.app",
+  "tutor-mateo.onrender.com": "https://tutor-mateo-605963376380.us-central1.run.app"
+};
+
+function getMovedToUrl(req) {
+  const explicit = String(process.env.MUDADO_A || "").trim().replace(/\/+$/, "");
+  if (explicit) {
+    return explicit;
+  }
+  if (!process.env.RENDER) {
+    return "";
+  }
+  const host = String(process.env.RENDER_EXTERNAL_HOSTNAME || req.headers.host || "").toLowerCase().split(":")[0];
+  return MOVED_HOSTS[host] || "";
+}
+
+function handleMovedRequest(req, res, url, movedTo) {
+  const target = `${movedTo}${url.pathname}${url.search}`;
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    // Una pestaña abierta con la página vieja: que recargue.
+    sendJson(res, 410, { error: "Tu profesor cambió de dirección. Recarga la página para seguir." });
+    return;
+  }
+  const isHome = url.pathname === "/" || url.pathname === "/index.html";
+  if (!isHome || url.searchParams.has("code") || url.searchParams.has("nova")) {
+    res.writeHead(308, { Location: target, "Cache-Control": "no-store" });
+    res.end();
+    return;
+  }
+  // Portada sin código: si el dispositivo recordaba el acceso, se lleva a la dirección nueva.
+  const safeTarget = JSON.stringify(movedTo + "/");
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tu profesor cambió de dirección</title></head><body style="font-family:system-ui,sans-serif;padding:24px">
+<p>Tu profesor cambió de dirección. Te estamos llevando…</p>
+<script>
+(function () {
+  var target = ${safeTarget};
+  var code = "";
+  try { code = localStorage.getItem("innovaTutorAccessCode") || ""; } catch (e) {}
+  if (/^[A-Z0-9-]{8,80}$/.test(code)) { target += "?code=" + encodeURIComponent(code); }
+  location.replace(target);
+})();
+</script>
+<noscript><a href=${safeTarget}>Abrir a tu profesor</a></noscript></body></html>`);
+}
+
 const server = http.createServer(async (req, res) => {
   if (!req.url) {
     sendJson(res, 400, { error: "Solicitud invalida." });
@@ -86,12 +140,18 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, `http://${req.headers.host}`);
 
+  const movedTo = getMovedToUrl(req);
+  if (movedTo) {
+    handleMovedRequest(req, res, url, movedTo);
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/api/config") {
     try {
       const tutorConfig = buildTutorConfig();
       sendJson(res, 200, {
         ...tutorConfig,
-        accessRecoveryUrl: String(process.env.ACCESS_RECOVERY_URL || "https://innova-school-panel.onrender.com/entrar")
+        accessRecoveryUrl: String(process.env.ACCESS_RECOVERY_URL || "https://panel-profesores-605963376380.us-central1.run.app/entrar")
       });
     } catch (error) {
       sendJson(res, 500, { error: toStudentError(error, "No se pudo cargar el tutor. Intenta de nuevo en unos minutos.", "config") });
