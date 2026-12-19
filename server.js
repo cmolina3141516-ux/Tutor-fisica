@@ -61,8 +61,6 @@ const ACCESS_LIMITS = {
   maxMessagesPerDay: Number(process.env.ACCESS_MAX_MESSAGES_PER_DAY || 30),
   activeSessionTtlMs: Number(process.env.ACCESS_ACTIVE_SESSION_TTL_MS || 20 * 60 * 1000)
 };
-const SUPABASE_URL = String(process.env.SUPABASE_URL || "").replace(/\/+$/, "");
-const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "");
 // Firestore (Google). Con FIRESTORE_PROJECT_ID los profesores guardan ahí el acceso y el uso.
 // En Cloud Run no hace falta clave (usa la identidad del servicio); en local, la ruta de la clave.
 const FIRESTORE_CONFIG = {
@@ -3677,9 +3675,7 @@ async function callOpenAIResponses(apiKey, body) {
   return response;
 }
 
-let usageLogTableAvailable = true;
-
-// Registra los tokens reales de cada respuesta (consola + tutor_usage_log en Firestore o Supabase).
+// Registra los tokens reales de cada respuesta (consola + tutor_usage_log en Firestore).
 function logTokenUsage({ data, access, helpMode, isQuizMode, hadAttachment, impatienceDetected }) {
   const usage = data?.usage || {};
   const inputTokens = Number(usage.input_tokens || 0);
@@ -3707,18 +3703,12 @@ function logTokenUsage({ data, access, helpMode, isQuizMode, hadAttachment, impa
   };
   console.log(`[uso] ${JSON.stringify(record)}`);
 
-  if (!isDatabaseConfigured() || !usageLogTableAvailable) {
+  if (!isDatabaseConfigured()) {
     return;
   }
 
   accessStore.logUsage(record).catch((error) => {
-    const message = getErrorText(error);
-    if (/404|42P01|does not exist|PGRST205/.test(message)) {
-      usageLogTableAvailable = false;
-      console.warn("La tabla tutor_usage_log no existe en Supabase. Ejecuta supabase-schema.sql para activarla.");
-      return;
-    }
-    console.warn("No se pudo registrar el uso de tokens:", message);
+    console.warn("No se pudo registrar el uso de tokens:", getErrorText(error));
   });
 }
 
@@ -4745,9 +4735,8 @@ function validateTutorAccessCode(rawCode) {
 }
 
 // ---------------------------------------------------------------------------
-// Acceso con base de datos: Firestore (Google) o Supabase (anterior).
-// Ambas guardan lo mismo: códigos, sesiones, energía diaria y registro de uso.
-// La lógica es una sola; cada base solo implementa leer y escribir (accessStore).
+// Acceso con base de datos: Firestore (Google, proyecto nova-school-f4f9c). Supabase se retiró el 2026-12-19.
+// Guarda códigos, sesiones, energía diaria y registro de uso; accessStore solo implementa leer y escribir.
 // ---------------------------------------------------------------------------
 async function startDbAccessSession(rawCode, rawSessionId) {
   const baseValidation = await validateDbAccessCode(rawCode);
@@ -4917,80 +4906,6 @@ function buildDbLimitSummary(usage, limits, now) {
   };
 }
 
-// Supabase (anterior). Se conserva mientras dure la migración a Google.
-function createSupabaseAccessStore() {
-  return {
-    name: "supabase",
-    async getCode(code) {
-      const rows = await supabaseRequest(`access_codes?code=eq.${encodeURIComponent(code)}&select=*`);
-      return Array.isArray(rows) ? rows[0] || null : null;
-    },
-    async listActiveSessions(code) {
-      return (
-        (await supabaseRequest(
-          `access_sessions?code=eq.${encodeURIComponent(code)}&is_active=eq.true&select=id,last_seen_at`
-        )) || []
-      );
-    },
-    async saveSession(session) {
-      const payload = Object.fromEntries(Object.entries(session).filter(([, value]) => value !== undefined));
-      await supabaseRequest("access_sessions?on_conflict=id", {
-        method: "POST",
-        prefer: "resolution=merge-duplicates",
-        body: payload
-      });
-    },
-    async updateSession(sessionId, payload) {
-      await supabaseRequest(`access_sessions?id=eq.${encodeURIComponent(sessionId)}`, { method: "PATCH", body: payload });
-    },
-    async endSession(code, sessionId, endedAt) {
-      await supabaseRequest(`access_sessions?id=eq.${encodeURIComponent(sessionId)}&code=eq.${encodeURIComponent(code)}`, {
-        method: "PATCH",
-        body: { is_active: false, ended_at: endedAt }
-      });
-    },
-    async endAllSessions(code, endedAt) {
-      await supabaseRequest(`access_sessions?code=eq.${encodeURIComponent(code)}&is_active=eq.true`, {
-        method: "PATCH",
-        body: { is_active: false, ended_at: endedAt }
-      });
-    },
-    async getUsage(code, usageDate) {
-      const rows = await supabaseRequest(
-        `access_usage?code=eq.${encodeURIComponent(code)}&usage_date=eq.${usageDate}&select=*`
-      );
-      const existing = Array.isArray(rows) ? rows[0] : null;
-      return {
-        sessions_count: Number(existing?.sessions_count || 0),
-        messages_count: Number(existing?.messages_count || 0)
-      };
-    },
-    async addUsage(code, usageDate, current, delta) {
-      const payload = {
-        code,
-        usage_date: usageDate,
-        sessions_count: Number(current.sessions_count || 0) + Number(delta.sessions || 0),
-        messages_count: Number(current.messages_count || 0) + Number(delta.messages || 0)
-      };
-      await supabaseRequest("access_usage?on_conflict=code,usage_date", {
-        method: "POST",
-        prefer: "resolution=merge-duplicates",
-        body: payload
-      });
-      return payload;
-    },
-    async saveNovaCode(row) {
-      await supabaseRequest("access_codes?on_conflict=code", {
-        method: "POST",
-        prefer: "resolution=merge-duplicates",
-        body: row
-      });
-    },
-    async logUsage(record) {
-      await supabaseRequest("tutor_usage_log", { method: "POST", prefer: "return=minimal", body: record });
-    }
-  };
-}
 
 // Firestore (Google, proyecto de Nova School). Colecciones con prefijo (por defecto «tutor_»):
 //   tutor_access_codes/{código}            lo mismo que access_codes
@@ -5093,36 +5008,9 @@ function createAccessStore() {
   if (choice === "firestore" || (!choice && FIRESTORE_CONFIG.projectId)) {
     return createFirestoreAccessStore();
   }
-  if (choice === "supabase" || (!choice && SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY)) {
-    return createSupabaseAccessStore();
-  }
   return null;
 }
 
-async function supabaseRequest(pathname, options = {}) {
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/${pathname}`, {
-    method: options.method || "GET",
-    headers: {
-      apikey: SUPABASE_SERVICE_ROLE_KEY,
-      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-      "Content-Type": "application/json",
-      Prefer: options.prefer ? `return=minimal,${options.prefer}` : "return=representation"
-    },
-    body: options.body ? JSON.stringify(options.body) : undefined
-  });
-
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`Supabase devolvió ${response.status}: ${detail || response.statusText}`);
-  }
-
-  if (response.status === 204) {
-    return null;
-  }
-
-  const text = await response.text();
-  return text ? JSON.parse(text) : null;
-}
 
 function isDatabaseConfigured() {
   return Boolean(accessStore);
