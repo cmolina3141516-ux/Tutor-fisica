@@ -897,8 +897,17 @@ textarea:focus {
   min-width: 0;
 }
 
+/* «Enviar» va pegado al cuadro: la lista de adjuntos vacía no ocupa espacio. */
+.composer textarea {
+  display: block;
+}
+
+.attachment-list:empty {
+  display: none;
+}
+
 .composer-submit-row {
-  margin-top: 12px;
+  margin-top: 8px;
   display: flex;
   justify-content: flex-end;
 }
@@ -1257,6 +1266,12 @@ body.access-locked .shell {
 
   .composer-actions {
     flex-direction: column;
+  }
+
+  /* En columna, el ancho base de estos bloques se volvía alto y dejaba un hueco vacío. */
+  .composer-actions > * {
+    flex: 0 0 auto;
+    max-width: 100%;
   }
 
   .composer-submit-row {
