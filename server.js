@@ -482,7 +482,9 @@ async function generateTutorReply(payload) {
   });
   const visualRequestMessage = acceptedVisualSuggestion
     ? resolveVisualRequestFromHistory(history, effectiveUserMessage)
-    : effectiveUserMessage;
+    : refersToPreviousVisual(latestUserMessage, history)
+      ? latestUserMessage // «¿y cuál de esas fuerzas…?» pregunta por el dibujo anterior; no pide otro
+      : effectiveUserMessage;
   const mathGraphEnabled = subjectMode === "mathematics" || hybridPhysicsMathTutor;
   // Con un archivo adjunto o en «Revisa mi respuesta», nombrar un mapa, una gráfica o una línea de tiempo no es
   // pedir que se dibuje: el estudiante habla de su trabajo. Solo se dibuja si lo pide con un verbo claro.
@@ -632,7 +634,7 @@ async function generateTutorReply(payload) {
     if (images.length) {
       return {
         type: "image",
-        reply: "Aqui tienes la imagen solicitada.",
+        reply: "",
         images
       };
     }
@@ -797,7 +799,7 @@ async function generateSubjectVisualImage({ apiKey, subjectMode, prompt, gradeLe
     return {
       type: "image",
       chargeGeneratedImage: true,
-      reply: `Aquí tienes una imagen educativa clara sobre ${subjectLabel}.`,
+      reply: "", // la imagen va sola, sin frase de relleno (pedido de Carlos)
       images: [
         {
           kind: "generated",
@@ -1061,7 +1063,7 @@ function buildSineGraphAnswer() {
   return {
     type: "image",
     reply:
-      "Aquí tienes una gráfica exacta de y = sen(x), con detalles en ambos ejes. La curva corta el origen, alcanza 1 en π/2 y -1 en 3π/2, y su período es 2π.",
+      "y = sen(x), con detalles en ambos ejes. La curva corta el origen, alcanza 1 en π/2 y -1 en 3π/2, y su período es 2π.",
     images: [
       {
         kind: "generated",
@@ -1076,7 +1078,7 @@ function buildCosineGraphAnswer() {
   return {
     type: "image",
     reply:
-      "Aquí tienes una gráfica precisa de la función coseno. Observa que y = cos(x) vale 1 en x = 0, corta el eje x en π/2 y 3π/2, y se repite cada 2π.",
+      "Función coseno. Observa que y = cos(x) vale 1 en x = 0, corta el eje x en π/2 y 3π/2, y se repite cada 2π.",
     images: [
       {
         kind: "generated",
@@ -1091,7 +1093,7 @@ function buildSineCosineGraphAnswer() {
   return {
     type: "image",
     reply:
-      "Aquí tienes las dos curvas superpuestas: y = sen(x) y y = cos(x), con detalles en ambos ejes. Así puedes comparar mejor sus cruces, máximos, mínimos y desfase de π/2.",
+      "Dos curvas superpuestas: y = sen(x) y y = cos(x), con detalles en ambos ejes. Así puedes comparar mejor sus cruces, máximos, mínimos y desfase de π/2.",
     images: [
       {
         kind: "generated",
@@ -1125,7 +1127,7 @@ function buildPolynomialGraphAnswer(degree) {
   const clampedDegree = Math.max(1, Math.min(12, Number(degree) || 5));
   return {
     type: "image",
-    reply: `Aquí tienes una gráfica exacta de una función polinómica de grado ${clampedDegree}, usando la referencia y = x^${clampedDegree}, con escalas claras en ambos ejes.`,
+    reply: `Función polinómica de grado ${clampedDegree}, usando la referencia y = x^${clampedDegree}, con escalas claras en ambos ejes.`,
     images: [
       {
         kind: "generated",
@@ -1253,7 +1255,7 @@ async function tryGenerateUniversalMathGraphAnswer({ apiKey, prompt }) {
     if (svg) {
       return {
         type: "image",
-        reply: "Aquí tienes la gráfica solicitada con ejes y escalas definidas.",
+        reply: "",
         images: [
           {
             kind: "generated",
@@ -1311,7 +1313,7 @@ async function tryGenerateUniversalMathGraphAnswer({ apiKey, prompt }) {
 
     return {
       type: "image",
-      reply: "Aquí tienes la gráfica solicitada con ejes y escalas definidas.",
+      reply: "",
       images: [
         {
           kind: "generated",
@@ -1964,62 +1966,62 @@ function getNamedMathGraphMeta(kind) {
     tangent: {
       alt: "Gráfica exacta de la función tangente",
       reply:
-        "Aquí tienes una gráfica exacta de y = tan(x), con asíntotas verticales y escalas en los dos ejes para que se vea con claridad su comportamiento periódico."
+        "y = tan(x), con asíntotas verticales y escalas en los dos ejes para que se vea con claridad su comportamiento periódico."
     },
     cotangent: {
       alt: "Gráfica exacta de la función cotangente",
       reply:
-        "Aquí tienes una gráfica exacta de y = cot(x), con asíntotas verticales y escalas en los dos ejes para analizar su periodicidad y sus ramas."
+        "y = cot(x), con asíntotas verticales y escalas en los dos ejes para analizar su periodicidad y sus ramas."
     },
     secant: {
       alt: "Gráfica exacta de la función secante",
       reply:
-        "Aquí tienes una gráfica exacta de y = sec(x), con discontinuidades visibles y escalas en ambos ejes para estudiar sus ramas y asíntotas."
+        "y = sec(x), con discontinuidades visibles y escalas en ambos ejes para estudiar sus ramas y asíntotas."
     },
     cosecant: {
       alt: "Gráfica exacta de la función cosecante",
       reply:
-        "Aquí tienes una gráfica exacta de y = csc(x), con discontinuidades visibles y escalas en ambos ejes para estudiar sus ramas y asíntotas."
+        "y = csc(x), con discontinuidades visibles y escalas en ambos ejes para estudiar sus ramas y asíntotas."
     },
     linear: {
       alt: "Gráfica exacta de una función lineal",
       reply:
-        "Aquí tienes una gráfica exacta de una función lineal de referencia, y = x, con escalas claras en ambos ejes."
+        "Función lineal de referencia, y = x, con escalas claras en ambos ejes."
     },
     quadratic: {
       alt: "Gráfica exacta de una función cuadrática",
       reply:
-        "Aquí tienes una gráfica exacta de una función cuadrática de referencia, y = x², con escalas claras en ambos ejes."
+        "Función cuadrática de referencia, y = x², con escalas claras en ambos ejes."
     },
     cubic: {
       alt: "Gráfica exacta de una función cúbica",
       reply:
-        "Aquí tienes una gráfica exacta de una función cúbica de referencia, y = x³, con escalas claras en ambos ejes."
+        "Función cúbica de referencia, y = x³, con escalas claras en ambos ejes."
     },
     absolute: {
       alt: "Gráfica exacta de la función valor absoluto",
       reply:
-        "Aquí tienes una gráfica exacta de la función valor absoluto, y = |x|, con escalas claras en ambos ejes."
+        "Función valor absoluto, y = |x|, con escalas claras en ambos ejes."
     },
     "square-root": {
       alt: "Gráfica exacta de la función raíz cuadrada",
       reply:
-        "Aquí tienes una gráfica exacta de la función raíz cuadrada, y = √x, con escalas claras en ambos ejes."
+        "Función raíz cuadrada, y = √x, con escalas claras en ambos ejes."
     },
     exponential: {
       alt: "Gráfica exacta de una función exponencial",
       reply:
-        "Aquí tienes una gráfica exacta de una función exponencial de referencia, y = e^x, con escalas claras en ambos ejes."
+        "Función exponencial de referencia, y = e^x, con escalas claras en ambos ejes."
     },
     logarithmic: {
       alt: "Gráfica exacta de una función logarítmica",
       reply:
-        "Aquí tienes una gráfica exacta de una función logarítmica de referencia, y = ln(x), con escalas claras en ambos ejes."
+        "Función logarítmica de referencia, y = ln(x), con escalas claras en ambos ejes."
     },
     reciprocal: {
       alt: "Gráfica exacta de una función racional",
       reply:
-        "Aquí tienes una gráfica exacta de una función racional de referencia, y = 1/x, con escalas claras en ambos ejes y su discontinuidad visible."
+        "Función racional de referencia, y = 1/x, con escalas claras en ambos ejes y su discontinuidad visible."
     }
   };
 
@@ -2597,6 +2599,16 @@ function resolveEffectiveUserMessage(history) {
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+// Una pregunta, o un comentario tras una imagen ya entregada, no hereda el pedido de dibujo anterior
+// (dibujar de nuevo le gastaba 9 mensajes). Si vuelve a pedirlo con palabras de dibujo, sí se dibuja.
+function refersToPreviousVisual(message, history) {
+  const normalized = normalizeText(message);
+  if (/\b(dibuj\w*|grafic\w*|imagen\w*|diagrama\w*|esquema\w*|hazlo|hazla|ejecutalo|repite\w*|de nuevo|otra vez|superpuest\w*)\b/.test(normalized)) {
+    return false;
+  }
+  return normalized.includes("?") || getLatestAssistantMessage(history).startsWith("[Mostré");
 }
 
 function hasAcceptedVisualSuggestion({ history, message }) {

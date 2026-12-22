@@ -834,7 +834,9 @@ async function askTutor(userText, attachments = []) {
   const assistantSummary =
     data.type === "quiz"
       ? `[Quiz interactivo] ${data.quiz?.title || `Quiz rapido de ${state.subjectName}`}`
-      : String(data.reply || "");
+      : String(data.reply || "") ||
+        // La imagen llega sola en pantalla; esta nota es solo para que el profesor recuerde qué mostró.
+        (data.images?.length ? "[Mostré el dibujo que pidió el estudiante.]" : "");
 
   state.messages = [
     ...historyMessages,
@@ -870,7 +872,9 @@ function appendMessage(role, text, images = []) {
   const bubble = document.createElement("div");
   bubble.className = "bubble";
   if (role === "assistant") {
-    bubble.appendChild(renderRichText(text));
+    if (text) {
+      bubble.appendChild(renderRichText(text));
+    }
     const normalizedImages = normalizeImages(images, text);
     if (normalizedImages.length) {
       bubble.appendChild(renderImageGallery(normalizedImages));
@@ -895,11 +899,12 @@ function appendAssistantResult(result) {
     return;
   }
 
-  const reply = result.reply || "No hubo respuesta.";
+  const hasImages = Boolean(result.images?.length);
+  const reply = result.reply || (hasImages ? "" : "No hubo respuesta.");
   state.lastAssistantReply = reply;
   appendMessage("assistant", reply, result.images || []);
   // La voz solo suena si el estudiante la pidió: lectura automática marcada o modo manos libres.
-  if ((state.autoSpeak || state.handsFree) && !state.voicePaused) {
+  if (reply && (state.autoSpeak || state.handsFree) && !state.voicePaused) {
     speakText(reply, maybeResumeHandsFree);
   } else {
     maybeResumeHandsFree();
