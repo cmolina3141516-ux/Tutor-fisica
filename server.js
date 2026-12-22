@@ -4723,6 +4723,13 @@ function validateTutorAccessCode(rawCode) {
     return { valid: true, code, tutorPrefix: expectedPrefix };
   }
 
+  // En producción (Cloud Run) nunca se acepta un código solo por su formato: si faltara la base de datos,
+  // cualquiera podría inventarse uno. El modo en memoria es para pruebas en el computador.
+  if (process.env.K_SERVICE) {
+    console.error("[acceso] Sin base de datos en producción: se rechazan todos los códigos.");
+    return { valid: false, error: "No se pudo validar el acceso. Intenta de nuevo en unos minutos." };
+  }
+
   const pattern = new RegExp(`^${expectedPrefix}-[A-Z0-9]{4}-[A-Z0-9]{4}-\\d{8}$`);
   if (!pattern.test(code)) {
     return {
