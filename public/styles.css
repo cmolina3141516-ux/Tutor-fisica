@@ -1558,3 +1558,8 @@ html.nova-embed .voice-status {
 html.nova-embed .energy-note {
   display: none;
 }
+
+/* Respeta los saltos de línea del código en los quiz. */
+.quiz-question h4 {
+  white-space: pre-wrap;
+}

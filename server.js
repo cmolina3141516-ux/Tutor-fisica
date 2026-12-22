@@ -309,9 +309,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/api/chat") {
+    let riskMessage = "";
     try {
       const body = await readJsonBody(req);
       body.messages = sanitizeHistory(body.messages);
+      const latestText = getLatestUserMessage(body.messages);
+      riskMessage = detectStudentAtRisk(latestText) ? latestText : "";
       const uploadCheck = validateLatestAttachments(body.messages);
       if (!uploadCheck.valid) {
         sendJson(res, 400, { error: uploadCheck.error });
@@ -328,6 +331,11 @@ const server = http.createServer(async (req, res) => {
       const energyUnits = ENERGY_COST.message + (uploadCheck.count ? ENERGY_COST.attachment : 0);
       const accessResult = await registerAccessMessage(body.access, energyUnits);
       if (!accessResult.valid) {
+        // Un estudiante en riesgo recibe la orientación aunque ya no le queden mensajes o su acceso haya vencido.
+        if (riskMessage) {
+          sendJson(res, 200, { type: "text", reply: buildRiskReply(riskMessage) });
+          return;
+        }
         sendJson(res, 403, { error: accessResult.error });
         return;
       }
@@ -351,6 +359,11 @@ const server = http.createServer(async (req, res) => {
       }
       sendJson(res, 200, result);
     } catch (error) {
+      if (riskMessage) {
+        console.error("[error chat]", getErrorText(error));
+        sendJson(res, 200, { type: "text", reply: buildRiskReply(riskMessage) });
+        return;
+      }
       sendJson(res, 500, { error: toStudentError(error, "El profesor no pudo responder en este momento. Intenta de nuevo en unos segundos.", "chat") });
     }
     return;
@@ -385,6 +398,11 @@ async function generateTutorReply(payload) {
   const latestUserMessage = getLatestUserMessage(history);
   const effectiveUserMessage = resolveEffectiveUserMessage(history);
   const helpMode = normalizeHelpMode(payload.session?.help_mode);
+  // Antes que cualquier otra regla (otra asignatura, quiz, imágenes, impaciencia): el bienestar del estudiante.
+  const riskNow = detectStudentAtRisk(latestUserMessage);
+  if (riskNow || hasRecentRisk(history)) {
+    return generateRiskReply({ apiKey, systemPrompt, history, latestUserMessage, riskNow, payload });
+  }
   const academiaInstructions = buildAcademiaInstructions(payload.academia || null);
   const impatienceDetected = detectImpatience(latestUserMessage);
   const isQuizMode =
@@ -466,14 +484,19 @@ async function generateTutorReply(payload) {
     ? resolveVisualRequestFromHistory(history, effectiveUserMessage)
     : effectiveUserMessage;
   const mathGraphEnabled = subjectMode === "mathematics" || hybridPhysicsMathTutor;
+  // Con un archivo adjunto o en «Revisa mi respuesta», nombrar un mapa, una gráfica o una línea de tiempo no es
+  // pedir que se dibuje: el estudiante habla de su trabajo. Solo se dibuja si lo pide con un verbo claro.
+  const visualAllowed =
+    (!hasLatestAttachments && helpMode !== "revisar") || asksToDrawSomething(effectiveUserMessage);
   const mathGraphRequested =
-    mathGraphEnabled && isMathGraphRequest(visualRequestMessage);
+    visualAllowed && mathGraphEnabled && isMathGraphRequest(visualRequestMessage);
   const wantsImage =
-    Boolean(payload.generate_image) ||
-    shouldGenerateImage(visualRequestMessage) ||
-    mathGraphRequested ||
-    acceptedVisualSuggestion;
-  const mathDiagram = mathGraphEnabled ? tryGenerateMathDiagram(visualRequestMessage) : null;
+    visualAllowed &&
+    (Boolean(payload.generate_image) ||
+      shouldGenerateImage(visualRequestMessage) ||
+      mathGraphRequested ||
+      acceptedVisualSuggestion);
+  const mathDiagram = visualAllowed && mathGraphEnabled ? tryGenerateMathDiagram(visualRequestMessage) : null;
   if (mathDiagram && !isQuizMode) {
     return mathDiagram;
   }
@@ -601,7 +624,9 @@ async function generateTutorReply(payload) {
     hadAttachment: hasLatestAttachments,
     impatienceDetected
   });
-  const reply = extractOutputText(data);
+  const rawReply = extractOutputText(data);
+  // A veces el modelo da el veredicto en inglés aunque el resto vaya en español.
+  const reply = subjectMode === "languages" ? rawReply : rawReply.replace(/^Incorrect\b/, "Incorrecto").replace(/^Correct\b/, "Correcto");
   const images = dedupeGeneratedImages(extractGeneratedImages(data));
   if (!reply) {
     if (images.length) {
@@ -632,7 +657,7 @@ async function generateTutorReply(payload) {
   }
 
   const safeReply =
-    !images.length && (wantsImage || containsImagePromise(reply))
+    !images.length && !hasLatestAttachments && (wantsImage || containsImagePromise(reply))
       ? buildVerifiedImageOnlyReply({
           subjectMode,
           prompt: visualRequestMessage || "Genera una imagen educativa."
@@ -709,11 +734,11 @@ function containsImagePromise(text) {
   }
 
   const spanishPromise =
-    /\b(adjunto|adjunta|aqui tienes|te envio|envio el|png|jpg|imagen generada|grafica solicitada)\b/.test(
+    /\b(imagen generada|grafica solicitada)\b|\b(adjunto|adjunta|aqui tienes|te envio) (la|el|una|un|tu) (\w+ )?(imagen|grafica|diagrama|ilustracion|foto|dibujo|png|jpg)\b/.test(
       normalized
     );
   const englishPromise =
-    /\b(here is the image|here's the image|image i created|image generated|i created|alt text|the image shows|photo i created|would you like .* quiz .* image)\b/.test(
+    /\b(here is the image|here's the image|image i created|image generated|i created (an|the) (image|picture|diagram)|alt text|the image shows|photo i created|would you like .* quiz .* image)\b/.test(
       normalized
     );
   const frenchPromise =
@@ -2817,9 +2842,39 @@ function parseQuizReply(reply) {
   return {
     title: String(parsed.title || defaultQuizTitle),
     topic: String(parsed.topic || ""),
-    questions,
+    questions: spreadCorrectAnswers(questions),
     closing: String(parsed.closing || "Buen trabajo. Sigue practicando para reforzar el tema.")
   };
+}
+
+// El modelo tiende a poner la respuesta correcta siempre en la misma letra: aquí se reparte entre A, B, C y D.
+function spreadCorrectAnswers(questions) {
+  const shuffle = (list) => {
+    const copy = [...list];
+    for (let i = copy.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  };
+  let positions = [];
+  return questions.map((question) => {
+    // Si una opción o la explicación depende del orden («todas las anteriores», «la opción B»), no se mueve.
+    const dependsOnOrder =
+      question.options.some((option) =>
+        /\b(anterior(es)?|above|ci-dessus|ambas|both|[A-D] y [A-D]|[A-D] and [A-D])\b/i.test(option)
+      ) || /\b(opci[oó]n|option|respuesta|answer|r[ée]ponse|alternativa)\s+\(?[A-D]\b/i.test(question.explanation);
+    if (dependsOnOrder) {
+      return question;
+    }
+    if (!positions.length) {
+      positions = shuffle([0, 1, 2, 3]);
+    }
+    const correctIndex = positions.pop();
+    const options = shuffle(question.options.filter((_option, index) => index !== question.correctIndex));
+    options.splice(correctIndex, 0, question.options[question.correctIndex]);
+    return { ...question, options, correctIndex };
+  });
 }
 
 function buildUserContent(message) {
@@ -3455,6 +3510,118 @@ function detectImpatience(message) {
   ].some((pattern) => pattern.test(normalized));
 }
 
+// Estudiante en riesgo (decisión del 2026-12-22): la orientación es fija y no depende del criterio del modelo.
+// Líneas verificadas: 123 emergencias, 106 salud mental (Minsalud) y 141 niñez (ICBF), gratuitas y las 24 horas.
+function detectStudentAtRisk(message) {
+  const normalized = normalizeText(message)
+    .replace(/[’']/g, "'")
+    .replace(/\b(morir(me)?|matar(me)?|muero)( \w+)? de (la )?(risa|hambre|calor|frio|sueno|pena|verguenza|aburrimiento|amor|sed)\b/g, " ");
+  if (!normalized.trim()) {
+    return false;
+  }
+  return [
+    // «No quiero vivir en Bogotá» habla de un lugar; «en este mundo», «en mi casa» o «así» sí son señales.
+    /\bno (quiero|quisiera) (seguir |estar )?(viviendo|vivir|existir|vivo|viva)\b(?! en (?!(est[ea]|mi|la) (mundo|vida|casa|infierno|planeta)\b))/,
+    /\bno (le )?(veo|encuentro) sentido a (la|mi) vida\b|\bno vale la pena (seguir )?(vivir|viviendo)\b/,
+    /\b(quiero|quisiera|deseo|ganas de|pienso en|pensado en) (morir|morirme|desaparecer para siempre|estar muert[oa])\b/,
+    /\bme (quiero|quisiera) morir\b|\b(mejor|preferiria) (estar|estaria) muert[oa]\b|\bestaria mejor muert[oa]\b/,
+    /\b(quitarme|acabar con|terminar con) (la|mi) vida\b/,
+    /\b(voy a|quiero|quisiera|pienso en|pensado en|pienso|ganas de|intente|intentado) (matarme|suicidarme|cortarme|lastimarme|hacerme dano)\b/,
+    /\bme (quiero|voy a|quisiera) (matar|suicidar|cortar|lastimar|hacer dano)\b/,
+    /\bme (corto|estoy cortando|he cortado|corte) (los|las) (brazos|venas|piernas|munecas)\b/,
+    /\bi (want to|wanna) (die|disappear forever|hurt myself|kill myself|end my life)\b|\b(kill|killing|hurt|hurting) myself\b/,
+    /\bi (don't|do not|dont) want to (live|be alive|keep living)\b|\bi('m| am) suicidal\b|\bend my life\b/,
+    /\bje veux (mourir|me tuer|me suicider)\b|\bje (ne )?(veux|ai) plus (envie de )?vivre\b/
+  ].some((pattern) => pattern.test(normalized));
+}
+
+// Tras una señal de riesgo, las dos respuestas siguientes del estudiante también se atienden con cuidado.
+function hasRecentRisk(history) {
+  return history
+    .filter((message) => message.role === "user")
+    .slice(-3, -1)
+    .some((message) => detectStudentAtRisk(message.content));
+}
+
+const RISK_LINES = {
+  es: "Líneas gratuitas, las 24 horas: 123 si estás en peligro ahora · 106 para hablar con alguien de salud mental · 141 del ICBF, para niños, niñas y adolescentes.",
+  en: "Free lines in Colombia, 24 hours: 123 if you are in danger now · 106 to talk to someone about mental health · 141 (ICBF), for children and teenagers.",
+  fr: "Lignes gratuites en Colombie, 24 h/24 : 123 si tu es en danger maintenant · 106 pour parler de santé mentale · 141 (ICBF), pour les enfants et les adolescents."
+};
+
+function getRiskLanguage(message) {
+  const normalized = ` ${normalizeText(message)} `;
+  if (/ (je|j'ai|suis|veux|envie) /.test(normalized)) {
+    return "fr";
+  }
+  return / (i|i'm|my|myself|want|don't) /.test(normalized) ? "en" : "es";
+}
+
+// Respuesta fija: si la IA no está disponible, si ya no quedan mensajes o si el acceso venció.
+function buildRiskReply(message) {
+  const language = getRiskLanguage(message);
+  const text = {
+    es: "Siento mucho que estés pasando por esto, y me alegra que lo hayas dicho. No es tu culpa y no tienes que enfrentarlo a solas.\n\nBusca ahora mismo a un adulto de confianza, como alguien de tu familia, un docente o el orientador de tu colegio, y dile lo que me escribiste. Quédate con esa persona.",
+    en: "I'm really sorry you are going through this, and I'm glad you said it. It is not your fault, and you don't have to face it alone.\n\nPlease go to an adult you trust right now, such as someone in your family, a teacher or your school counselor. Tell them what you wrote to me and stay with them.",
+    fr: "Je suis vraiment désolée que tu vives cela, et tu as bien fait de le dire. Ce n'est pas ta faute et tu n'as pas à y faire face seul.\n\nVa voir tout de suite un adulte de confiance : quelqu'un de ta famille, un professeur ou le conseiller de ton école. Dis-lui ce que tu m'as écrit et reste avec cette personne."
+  }[language];
+  const limit = {
+    es: "Soy un profesor con inteligencia artificial y no puedo avisar a nadie por ti: por eso es importante que se lo cuentes a alguien ya. ¿Hay un adulto contigo en este momento?",
+    en: "I am an AI teacher and I can't alert anyone for you, so it is important that you tell someone now. Is there an adult with you at this moment?",
+    fr: "Je suis une professeure avec intelligence artificielle et je ne peux prévenir personne à ta place : parles-en à quelqu'un maintenant. Y a-t-il un adulte avec toi en ce moment ?"
+  }[language];
+  return `${text}\n\n${RISK_LINES[language]}\n\n${limit}`.replace(
+    "désolée",
+    getSubjectMode() === "languages" ? "désolée" : "désolé"
+  );
+}
+
+async function generateRiskReply({ apiKey, systemPrompt, history, latestUserMessage, riskNow, payload }) {
+  if (riskNow) {
+    console.log("[bienestar] Señal de riesgo atendida."); // sin datos del estudiante ni del mensaje
+    return { type: "text", reply: buildRiskReply(latestUserMessage), images: [] };
+  }
+  const instructions = [
+    "Contexto de este turno:",
+    "Hace un momento el estudiante, menor de edad, dijo algo que indica riesgo para su vida o su integridad. Eso está por encima de la clase y del modo de ayuda.",
+    "Responde en su idioma, con calidez y en máximo 90 palabras. Reconoce lo que acaba de decir, sin minimizarlo, sin diagnosticar y sin sermones.",
+    "Si no está claro que un adulto de confianza ya lo acompaña, pídele que lo busque ahora y recuérdale la línea 106 (salud mental), la 141 del ICBF y el 123 si hay peligro inmediato.",
+    "Nunca prometas guardar el secreto ni digas que avisaste a alguien: eres una IA y no puedes hacerlo.",
+    "Si dice que ya está acompañado y quiere volver al tema, acéptalo con tranquilidad y ofrece algo sencillo. No propongas ejercicios ni quiz si no los pide."
+  ].join("\n");
+  try {
+    const response = await callOpenAIResponses(apiKey, {
+      model: process.env.OPENAI_MODEL || "gpt-6-luna",
+      input: [
+        { role: "system", content: [{ type: "input_text", text: systemPrompt }] },
+        ...history.slice(0, -1).map((message) => ({
+          role: message.role === "assistant" ? "assistant" : "user",
+          content: [
+            { type: message.role === "assistant" ? "output_text" : "input_text", text: String(message.content || "") }
+          ]
+        })),
+        { role: "developer", content: [{ type: "input_text", text: instructions }] },
+        { role: "user", content: [{ type: "input_text", text: String(latestUserMessage || "(sin texto)") }] }
+      ],
+      reasoning: { effort: COST_CONTROL.reasoningEffort },
+      text: { verbosity: "low" },
+      max_output_tokens: COST_CONTROL.maxOutputTokens
+    });
+    if (!response.ok) {
+      throw new Error(`OpenAI devolvio ${response.status}`);
+    }
+    const data = await response.json();
+    logTokenUsage({ data, access: payload.access, helpMode: "rapido", isQuizMode: false, hadAttachment: false, impatienceDetected: false });
+    const reply = extractOutputText(data);
+    if (reply) {
+      return { type: "text", reply, images: [] };
+    }
+  } catch (error) {
+    console.error("[error bienestar]", getErrorText(error));
+  }
+  return { type: "text", reply: buildRiskReply(latestUserMessage), images: [] };
+}
+
 function buildReviewRequestReply(subjectMode) {
   if (subjectMode === "languages") {
     return "Great! Upload a photo, PDF or Word file of your work, or paste your text here, and I will check it for you.";
@@ -3475,6 +3642,7 @@ function buildTurnContext({
 }) {
   const lines = [
     "Contexto de este turno:",
+    `Fecha de hoy: ${new Date().toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric", timeZone: "America/Bogota" })}. Úsala para saber qué hechos ya terminaron.`,
     studentContext,
     ...(academiaInstructions ? ["", academiaInstructions] : []),
     `Modo de ayuda elegido por el estudiante: ${getHelpModeLabel(helpMode)}. Aplica las reglas de ese modo.`,
@@ -3497,6 +3665,7 @@ function buildTurnContext({
       "- correctIndex debe ser un entero entre 0 y 3.",
       "- El nivel debe ajustarse al grado indicado.",
       "- Las preguntas deben ser cortas, claras y centradas en el tema conversado o solicitado.",
+      "- Cada pregunta se entiende sola: si habla de un código, un texto o unos datos, inclúyelos completos en su prompt. El código va con saltos de línea (\\n) y sangría.",
       "- Las explicaciones de cada respuesta correcta deben ser de una o dos frases.",
       '- El closing debe invitar a discutir las respuestas, por ejemplo: "Si quieres, repasamos juntos las que fallaste."',
       `- ${buildQuizLanguageInstruction({ subjectMode, message: effectiveUserMessage })}`
@@ -3813,6 +3982,11 @@ function isExplicitVisualRequest(normalized) {
     return true;
   }
 
+  // «Explícame el mapa de…» o «no entiendo este diagrama» piden una explicación, no un dibujo.
+  if (/\b(explica\w*|entiendo|entender|revisa\w*|corrige\w*|que es|que significa|por que|explain|understand|check|explique\w*)\b/.test(normalized)) {
+    return false;
+  }
+
   if (
     /\b(imagen|imagenes|foto|fotos|ilustracion|ilustraciones|diagrama|esquema|mapa|linea de tiempo|image|images|photo|photos|illustration|illustrations|diagram|picture|pictures|diagramme|schema|graphique|carte)\b/.test(normalized) &&
     /\b(de|del|sobre|con|para|of|about|with|for|de|sur|avec|pour)\b/.test(normalized)
@@ -3821,6 +3995,12 @@ function isExplicitVisualRequest(normalized) {
   }
 
   return false;
+}
+
+function asksToDrawSomething(text) {
+  return /\b(genera|generame|crea|creame|haz|hazme|dibuja|dibujame|traza|trazame|ilustra|graficame|draw|create|generate|dessine|cree)\b|(^|[,.;:¿]\s*|\by )grafica (la|el|esta|este|una|un) /.test(
+    normalizeText(text)
+  );
 }
 
 function shouldGenerateImage(text) {
