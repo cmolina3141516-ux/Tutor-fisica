@@ -1570,8 +1570,13 @@ html.nova-embed .voice-status {
   font-weight: 500;
 }
 
-html.nova-embed .energy-note {
+/* En la Academia la portada (con el cronómetro) no se ve: el tiempo que queda va junto al chat. */
+html:not(.nova-embed) .clock-note {
   display: none;
+}
+
+html.nova-embed .energy-note {
+  margin: 6px 0;
 }
 
 /* Respeta los saltos de línea del código en los quiz. */

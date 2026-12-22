@@ -632,6 +632,7 @@ async function enterWithNovaPass(pass) {
 
     state.accessGranted = true;
     applySessionClock(data.clock);
+    updateEnergyNote(data.limits);
     state.accessCode = data.code;
     state.accessSessionId = data.sessionId || state.accessSessionId;
     rememberAccessCode(state.accessCode);
@@ -941,7 +942,7 @@ function appendPrepareCard() {
 function updateEnergyNote(limits) {
   const note = document.getElementById("energyNote");
   const max = Number(limits?.maxMessagesPerDay);
-  if (!note || !max || state.academia) {
+  if (!note || !max) {
     return;
   }
   const left = Math.max(0, max - Number(limits.messagesToday || 0));
@@ -988,6 +989,7 @@ function updateSessionTimer() {
   const progress = Math.max(0, Math.min(100, (remaining / state.sessionDurationMs) * 100));
 
   elements.timerFill.style.width = `${progress}%`;
+  updateClockNote(remaining);
   if (remaining > 60_000) {
     const minutesLeft = Math.ceil(totalSeconds / 60);
     const hint = `Te quedan ${minutesLeft} minutos. El tiempo sigue corriendo aunque salgas de esta página.`;
@@ -1004,6 +1006,24 @@ function updateSessionTimer() {
 
   if (remaining === 0 && !state.avatarClosed) {
     closeAvatarSession();
+  }
+}
+
+// Tiempo que queda en esta sección de la Academia (allí no se ve la portada con el cronómetro).
+function updateClockNote(remaining) {
+  const note = document.getElementById("clockNote");
+  if (!note || !state.academia) {
+    return;
+  }
+  const minutes = Math.ceil(remaining / 60_000);
+  const text =
+    remaining <= 60_000
+      ? "Queda menos de un minuto en esta sección."
+      : `Te quedan ${minutes} de ${state.sessionDurationMs / 60_000} minutos en esta sección. El tiempo sigue corriendo aunque salgas.`;
+  note.hidden = false;
+  note.classList.toggle("is-low", remaining <= 3 * 60_000);
+  if (note.textContent !== text) {
+    note.textContent = text;
   }
 }
 

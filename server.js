@@ -4937,10 +4937,11 @@ async function startNovaAccessSession(rawPass, rawSessionId) {
     record.activeUntil = 0;
   }
 
-  // En la Academia cada sección tiene su propio tiempo.
+  // En la Academia cada sección tiene su propio tiempo (el mismo para todas sus actividades).
+  const { grado, asignatura, periodo, titulo, seccion } = pass.academia;
   const result = await startTutorAccessSession(code, rawSessionId, {
     minutes: SESSION_CLOCK.academiaMinutes,
-    key: createHash("sha256").update(JSON.stringify(pass.academia)).digest("hex").slice(0, 16)
+    key: createHash("sha256").update(JSON.stringify([grado, asignatura, periodo, titulo, seccion])).digest("hex").slice(0, 16)
   });
   if (!result.valid) {
     return result;
@@ -5178,7 +5179,10 @@ async function getDbActiveSessions(code, now) {
 function getAccessLimitsFromCodeRow(record) {
   return {
     // Los códigos viejos guardaron 3 entradas al día, que bloqueaban a un estudiante normal.
-    maxSessionsPerDay: Math.max(Number(record?.max_sessions_per_day) || 0, ACCESS_LIMITS.maxSessionsPerDay),
+    // En la Academia rige su propio tope por profesor (NOVA_PASS.maxSessionsPerDay).
+    maxSessionsPerDay: isNovaAccessCode(record?.code)
+      ? NOVA_PASS.maxSessionsPerDay
+      : Math.max(Number(record?.max_sessions_per_day) || 0, ACCESS_LIMITS.maxSessionsPerDay),
     maxMessagesPerDay: Number(record?.max_messages_per_day || ACCESS_LIMITS.maxMessagesPerDay)
   };
 }
