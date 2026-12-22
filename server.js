@@ -338,6 +338,16 @@ const server = http.createServer(async (req, res) => {
         chargeExtraEnergy(body.access, ENERGY_COST.generatedImage).catch((error) =>
           console.warn("No se pudo descontar la energía de la imagen:", getErrorText(error))
         );
+        if (accessResult.limits) {
+          accessResult.limits.messagesToday += ENERGY_COST.generatedImage;
+        }
+      }
+      // Para el contador «Hoy te quedan N mensajes» (nunca costos ni tokens).
+      if (accessResult.limits) {
+        result.limits = {
+          messagesToday: accessResult.limits.messagesToday,
+          maxMessagesPerDay: accessResult.limits.maxMessagesPerDay
+        };
       }
       sendJson(res, 200, result);
     } catch (error) {
@@ -3732,9 +3742,9 @@ async function chargeExtraEnergy(accessPayload, units) {
 
 function buildEnergyLimitError(used, limit, units) {
   if (units > ENERGY_COST.message && used + ENERGY_COST.message <= limit) {
-    return "Tu energía de hoy ya no alcanza para revisar archivos. Todavía puedes escribir tus preguntas.";
+    return "Los mensajes que te quedan hoy no alcanzan para revisar un archivo. Todavía puedes escribir tu pregunta.";
   }
-  return `Ya usaste toda tu energía de hoy (${limit} unidades). Vuelve mañana para seguir aprendiendo.`;
+  return `Por hoy completaste tus ${limit} mensajes. Buen momento para repasar tus apuntes e intentar un ejercicio sin ayuda. Mañana seguimos.`;
 }
 
 function getErrorText(error) {

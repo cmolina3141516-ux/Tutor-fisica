@@ -1521,3 +1521,40 @@ html.nova-embed .attach-button {
 html.nova-embed .voice-status {
   width: auto;
 }
+
+/* Preparación antes de preguntar y mensajes que quedan hoy */
+.prepare-card {
+  max-width: 34rem;
+  margin: 4px 0 8px;
+  padding: 4px 0 4px 16px;
+  border-left: 3px solid #efb64a;
+  color: #46566a;
+  font-size: 0.95rem;
+  line-height: 1.55;
+}
+
+.prepare-card-title {
+  margin: 0 0 4px;
+  color: #102033;
+  font-weight: 700;
+}
+
+.prepare-card ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.energy-note {
+  margin: 10px 0;
+  color: #5b6b7e;
+  font-size: 0.88rem;
+}
+
+.energy-note.is-low {
+  color: #7a4d00;
+  font-weight: 500;
+}
+
+html.nova-embed .energy-note {
+  display: none;
+}

@@ -542,6 +542,7 @@ async function validateAccessCode(rawCode, showErrors) {
       throw new Error(state.lastAccessError);
     }
     state.lastAccessError = "";
+    updateEnergyNote(data.limits);
 
     state.accessGranted = true;
     state.accessCode = data.code || code;
@@ -746,6 +747,10 @@ function startTutorSession(config) {
     )
   );
 
+  if (!state.academia) {
+    appendPrepareCard();
+  }
+
   startSessionTimer();
   setupSpeechRecognition();
   populateVoiceOptions();
@@ -824,6 +829,8 @@ async function askTutor(userText, attachments = []) {
     throw new Error(data.error || "No se pudo obtener respuesta.");
   }
 
+  updateEnergyNote(data.limits);
+
   const assistantSummary =
     data.type === "quiz"
       ? `[Quiz interactivo] ${data.quiz?.title || `Quiz rapido de ${state.subjectName}`}`
@@ -850,6 +857,9 @@ function getSessionContext() {
 }
 
 function appendMessage(role, text, images = []) {
+  if (role === "user") {
+    document.getElementById("prepareCard")?.remove();
+  }
   const wrapper = document.createElement("article");
   wrapper.className = `message ${role}`;
 
@@ -893,6 +903,40 @@ function appendAssistantResult(result) {
     speakText(reply, maybeResumeHandsFree);
   } else {
     maybeResumeHandsFree();
+  }
+}
+
+// Invitación a llegar preparado: aparece al empezar y se va con el primer mensaje del estudiante.
+function appendPrepareCard() {
+  const card = document.createElement("aside");
+  card.className = "prepare-card";
+  card.id = "prepareCard";
+  card.innerHTML = `
+    <p class="prepare-card-title">Antes de preguntar, dedica un par de minutos a prepararte</p>
+    <ul>
+      <li>Repasa el tema y ten a la mano tus apuntes y fuentes.</li>
+      <li>Intenta el ejercicio, aunque no te salga.</li>
+      <li>Elige una sola duda y cuéntame en qué punto te quedaste.</li>
+    </ul>`;
+  elements.messages.appendChild(card);
+}
+
+// «Hoy te quedan N mensajes»: solo con código comprado (en la Academia lo acompaña Nova School).
+function updateEnergyNote(limits) {
+  const note = document.getElementById("energyNote");
+  const max = Number(limits?.maxMessagesPerDay);
+  if (!note || !max || state.academia) {
+    return;
+  }
+  const left = Math.max(0, max - Number(limits.messagesToday || 0));
+  note.hidden = false;
+  note.classList.toggle("is-low", left <= 5);
+  if (left === 0) {
+    note.textContent = "Por hoy completaste tus mensajes. Repasa tus apuntes y mañana seguimos.";
+  } else if (left <= 5) {
+    note.textContent = `Hoy te ${left === 1 ? "queda 1 mensaje" : `quedan ${left} mensajes`}. Aprovecha para cerrar la idea y resumir lo que aprendiste.`;
+  } else {
+    note.textContent = `Hoy te quedan ${left} de ${max} mensajes.`;
   }
 }
 

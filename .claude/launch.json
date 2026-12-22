@@ -12,6 +12,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--prefix", "../nova-school", "run", "dev"],
       "port": 3000
+    },
+    {
+      "name": "panel-venta",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "../innova-school-panel", "start"],
+      "port": 8890
     }
   ]
 }
