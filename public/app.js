@@ -173,7 +173,7 @@ function notifyNovaParent(type) {
     window.parent.postMessage({ source: "nova-tutor", type }, "*");
   }
 }
-const DEFAULT_ACCESS_RECOVERY_URL = "https://innova-school-panel.onrender.com/entrar";
+const DEFAULT_ACCESS_RECOVERY_URL = "https://profesores.virtualplanet-edu.co/entrar";
 
 // El código se recuerda en este dispositivo (localStorage) para que el estudiante vuelva a entrar
 // abriendo la dirección del profesor, sin buscar el enlace. «Salir y olvidar este dispositivo» lo borra.

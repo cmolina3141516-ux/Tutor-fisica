@@ -20,7 +20,7 @@ configurar() {  # define SERVICE, VARS y SECRETS según el profesor
   local base="OPENAI_MODEL=gpt-6-luna,FIRESTORE_PROJECT_ID=${PROJECT}"
   local secretos_prod="OPENAI_API_KEY=openai-api-key:latest,NOVA_TUTOR_SECRET=nova-tutor-secret:latest"
   case "$1" in
-    prueba) SERVICE=tutor-julian-prueba; VARS="$base,FIRESTORE_COLLECTION_PREFIX=prueba_tutor_,TUTOR_SUBJECT=physics,TUTOR_NAME=Profesor Julián,SCHOOL_NAME=Innova School"
+    prueba) SERVICE=tutor-julian-prueba; VARS="$base,FIRESTORE_COLLECTION_PREFIX=prueba_tutor_,TUTOR_SUBJECT=physics,TUTOR_NAME=Profesor Julián,SCHOOL_NAME=Nova School"
             SECRETS="OPENAI_API_KEY=openai-api-key-pruebas:latest,NOVA_TUTOR_SECRET=nova-tutor-secret:latest"; return ;;
     julian) SERVICE=tutor-julian; VARS="TUTOR_SUBJECT=physics,TUTOR_NAME=Profesor Julián" ;;
     andres) SERVICE=tutor-andres; VARS="TUTOR_SUBJECT=natural_sciences,TUTOR_NAME=Profesor Andrés" ;;
@@ -30,7 +30,7 @@ configurar() {  # define SERVICE, VARS y SECRETS según el profesor
     mateo)  SERVICE=tutor-mateo;  VARS="TUTOR_SUBJECT=critical_reading,TUTOR_NAME=Profesor Mateo" ;;
     *) echo "Profesor desconocido: $1" >&2; exit 1 ;;
   esac
-  VARS="$base,FIRESTORE_COLLECTION_PREFIX=tutor_,SCHOOL_NAME=Innova School,$VARS"
+  VARS="$base,FIRESTORE_COLLECTION_PREFIX=tutor_,SCHOOL_NAME=Nova School,$VARS"
   SECRETS="$secretos_prod"
 }
 

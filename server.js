@@ -149,7 +149,7 @@ const server = http.createServer(async (req, res) => {
       const tutorConfig = buildTutorConfig();
       sendJson(res, 200, {
         ...tutorConfig,
-        accessRecoveryUrl: String(process.env.ACCESS_RECOVERY_URL || "https://panel-profesores-605963376380.us-central1.run.app/entrar")
+        accessRecoveryUrl: String(process.env.ACCESS_RECOVERY_URL || "https://profesores.virtualplanet-edu.co/entrar")
       });
     } catch (error) {
       sendJson(res, 500, { error: toStudentError(error, "No se pudo cargar el tutor. Intenta de nuevo en unos minutos.", "config") });
