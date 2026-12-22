@@ -4025,7 +4025,20 @@ function shouldGenerateImage(text) {
     return true;
   }
 
-  return isExplicitVisualRequest(normalized);
+  return isDirectDrawingOrder(normalized) || isExplicitVisualRequest(normalized);
+}
+
+// «Dibuja una célula», «profe, dibújame un volcán», «¿puedes dibujar el sistema solar?».
+// Solo cuando es una orden al profesor: «¿cómo dibujo…?» o «un programa que dibuja…» piden otra cosa.
+function isDirectDrawingOrder(normalized) {
+  if (/\b(scratch|python|turtle|tortuga|codigo|programa|programar|algoritmo|javascript|processing|arduino)\b/.test(normalized)) {
+    return false;
+  }
+  return (
+    /(^|[.,;:!?¡¿\n]\s*|\b(profe|profesor|profesora|miss|teacher|por favor|please|hola|ahora|entonces|y) )(me )?(dibuja|dibujame|dibujanos|dibujalo|dibujala|dibujalos|dibujalas|ilustra|ilustrame|draw|sketch|dessine|dessine-moi)\b(?! (bien|mal)\b)/.test(normalized) ||
+    /\b(puedes|podrias|puede|podria|quiero que|quisiera que|necesito que|me gustaria que) (me )?(dibujar|dibujarme|dibujes|dibuje|dibujaras|ilustrar|ilustrarme|ilustres)\b/.test(normalized) ||
+    /\b(can|could|would) you (please )?draw\b|\b(peux-tu|tu peux|pouvez-vous) (me )?dessiner\b/.test(normalized)
+  );
 }
 
 function extractBase64Payload(dataUrl) {
