@@ -1,7 +1,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
-const { randomUUID, createHmac, timingSafeEqual } = require("crypto");
+const { randomUUID, createHash, createHmac, timingSafeEqual } = require("crypto");
 const { createFirestoreClient } = require("./firestore");
 
 const rootDir = __dirname;
@@ -4545,15 +4545,53 @@ function getSubjectMode() {
 const SESSION_TAKEN_ERROR =
   "Tu profesor se abrió en otro dispositivo o ventana. Recarga esta página para continuar aquí.";
 
-async function startTutorAccessSession(rawCode, rawSessionId) {
-  if (isDatabaseConfigured()) {
-    return startDbAccessSession(rawCode, rawSessionId);
-  }
+// Cronómetro de la sesión (decisión de Carlos, 2026-12-22): el tiempo corre siempre. Se guarda en el servidor, así que
+// salir, recargar o cambiar de dispositivo no lo detiene ni lo reinicia; al terminar, entrar de nuevo abre otra sesión.
+const SESSION_CLOCK = {
+  minutes: 45, // código comprado
+  academiaMinutes: 15, // una sección de la Academia
+  graceMs: 60 * 1000 // margen para un mensaje enviado justo al final
+};
+const memoryClocks = new Map();
+const SESSION_TIME_OVER_ERROR = "Se terminó el tiempo de esta sesión. Recarga la página para iniciar otra.";
 
-  return startMemoryTutorAccessSession(rawCode, rawSessionId);
+// Estado guardado por código: { key: sección abierta, clocks: { [sección]: { startedAt, minutes } } }.
+// El código comprado usa una sola clave («clase»); en la Academia cada sección lleva la suya, para que
+// pasar a otra sección y volver tampoco reinicie el tiempo.
+function resolveSessionClock(previous, requested, now) {
+  const minutes = requested?.minutes || SESSION_CLOCK.minutes;
+  const key = requested?.key || "clase";
+  const clocks = {};
+  for (const [name, clock] of Object.entries(previous?.clocks || {})) {
+    if (clock.startedAt <= now && now - clock.startedAt < clock.minutes * 60 * 1000) {
+      clocks[name] = clock;
+    }
+  }
+  const running = Boolean(clocks[key]);
+  if (!running) {
+    clocks[key] = { startedAt: now, minutes };
+  }
+  return { ...clocks[key], running, changed: !running || previous.key !== key, state: { key, clocks } };
 }
 
-function startMemoryTutorAccessSession(rawCode, rawSessionId) {
+function isSessionClockOver(saved, now) {
+  const clock = saved?.clocks?.[saved.key];
+  return Boolean(clock) && now - clock.startedAt > clock.minutes * 60 * 1000 + SESSION_CLOCK.graceMs;
+}
+
+function buildClockSummary(clock, now) {
+  return { minutes: clock.minutes, elapsedMs: Math.max(0, now - clock.startedAt) };
+}
+
+async function startTutorAccessSession(rawCode, rawSessionId, clock = null) {
+  if (isDatabaseConfigured()) {
+    return startDbAccessSession(rawCode, rawSessionId, clock);
+  }
+
+  return startMemoryTutorAccessSession(rawCode, rawSessionId, clock);
+}
+
+function startMemoryTutorAccessSession(rawCode, rawSessionId, requestedClock) {
   const baseValidation = validateTutorAccessCode(rawCode);
   if (!baseValidation.valid) {
     return baseValidation;
@@ -4563,9 +4601,11 @@ function startMemoryTutorAccessSession(rawCode, rawSessionId) {
   const sessionId = normalizeSessionId(rawSessionId) || randomUUID();
   const record = getAccessUsageRecord(baseValidation.code);
   clearExpiredActiveSession(record, now);
+  const clock = resolveSessionClock(memoryClocks.get(baseValidation.code), requestedClock, now);
 
   // El último dispositivo que entra gana: la sesión anterior queda cerrada.
-  if (record.activeSessionId !== sessionId) {
+  // Volver mientras el tiempo corre es la misma sesión: no gasta otra entrada.
+  if (record.activeSessionId !== sessionId && !clock.running) {
     if (record.sessionsToday >= ACCESS_LIMITS.maxSessionsPerDay) {
       return {
         valid: false,
@@ -4579,12 +4619,14 @@ function startMemoryTutorAccessSession(rawCode, rawSessionId) {
   record.activeSessionId = sessionId;
   record.activeUntil = now + ACCESS_LIMITS.activeSessionTtlMs;
   record.lastSeenAt = now;
+  memoryClocks.set(baseValidation.code, clock.state);
 
   return {
     valid: true,
     code: baseValidation.code,
     sessionId,
     tutorPrefix: baseValidation.tutorPrefix,
+    clock: buildClockSummary(clock, now),
     limits: buildAccessLimitSummary(record)
   };
 }
@@ -4615,6 +4657,9 @@ function registerMemoryAccessMessage(accessPayload, units = 1) {
 
   if (record.activeSessionId && record.activeSessionId !== sessionId) {
     return { valid: false, error: SESSION_TAKEN_ERROR };
+  }
+  if (isSessionClockOver(memoryClocks.get(baseValidation.code), now)) {
+    return { valid: false, error: SESSION_TIME_OVER_ERROR };
   }
   record.activeSessionId = sessionId; // si estuvo inactivo y nadie más entró, sigue donde iba
 
@@ -4892,7 +4937,11 @@ async function startNovaAccessSession(rawPass, rawSessionId) {
     record.activeUntil = 0;
   }
 
-  const result = await startTutorAccessSession(code, rawSessionId);
+  // En la Academia cada sección tiene su propio tiempo.
+  const result = await startTutorAccessSession(code, rawSessionId, {
+    minutes: SESSION_CLOCK.academiaMinutes,
+    key: createHash("sha256").update(JSON.stringify(pass.academia)).digest("hex").slice(0, 16)
+  });
   if (!result.valid) {
     return result;
   }
@@ -4957,7 +5006,7 @@ function validateTutorAccessCode(rawCode) {
 // Acceso con base de datos: Firestore (Google, proyecto nova-school-f4f9c). Supabase se retiró el 2026-12-19.
 // Guarda códigos, sesiones, energía diaria y registro de uso; accessStore solo implementa leer y escribir.
 // ---------------------------------------------------------------------------
-async function startDbAccessSession(rawCode, rawSessionId) {
+async function startDbAccessSession(rawCode, rawSessionId, requestedClock) {
   const baseValidation = await validateDbAccessCode(rawCode);
   if (!baseValidation.valid) {
     return baseValidation;
@@ -4969,14 +5018,17 @@ async function startDbAccessSession(rawCode, rawSessionId) {
   const activeSessions = await getDbActiveSessions(baseValidation.code, now);
   const usage = await accessStore.getUsage(baseValidation.code, getAccessDayKey());
   const hasCurrentActiveSession = activeSessions.some((session) => session.id === sessionId);
-  if (!hasCurrentActiveSession && usage.sessions_count >= limits.maxSessionsPerDay) {
+  const clock = resolveSessionClock(readClock(baseValidation.record), requestedClock, now.getTime());
+  // Volver mientras el tiempo corre es la misma sesión: no gasta otra entrada.
+  const isSameSession = hasCurrentActiveSession || clock.running;
+  if (!isSameSession && usage.sessions_count >= limits.maxSessionsPerDay) {
     return {
       valid: false,
       error: `Ya alcanzaste el límite de ${limits.maxSessionsPerDay} sesiones por hoy.`
     };
   }
 
-  const nextUsage = hasCurrentActiveSession
+  const nextUsage = isSameSession
     ? usage
     : await accessStore.addUsage(baseValidation.code, getAccessDayKey(), usage, { sessions: 1, messages: 0 });
 
@@ -4996,6 +5048,9 @@ async function startDbAccessSession(rawCode, rawSessionId) {
     ended_at: null,
     is_active: true
   });
+  if (clock.changed) {
+    await accessStore.saveClock(baseValidation.code, clock.state);
+  }
 
   const recordGrade = String(baseValidation.record?.grade || "").match(/\b(6|7|8|9|10|11)\b/);
   return {
@@ -5004,6 +5059,7 @@ async function startDbAccessSession(rawCode, rawSessionId) {
     sessionId,
     tutorPrefix: baseValidation.tutorPrefix,
     limits: buildDbLimitSummary(nextUsage, limits, now),
+    clock: buildClockSummary(clock, now.getTime()),
     student: {
       name: String(baseValidation.record?.student_name || "").trim().split(/\s+/)[0].slice(0, 40),
       grade: recordGrade ? recordGrade[1] : ""
@@ -5029,6 +5085,9 @@ async function registerDbAccessMessage(accessPayload, units = 1) {
   const currentSession = activeSessions.find((session) => session.id === sessionId);
   if (!currentSession && activeSessions.length) {
     return { valid: false, error: SESSION_TAKEN_ERROR };
+  }
+  if (isSessionClockOver(readClock(baseValidation.record), now.getTime())) {
+    return { valid: false, error: SESSION_TIME_OVER_ERROR };
   }
 
   const usage = await accessStore.getUsage(baseValidation.code, getAccessDayKey());
@@ -5058,6 +5117,15 @@ async function endDbAccessSession(rawCode, rawSessionId) {
   }
 
   await accessStore.endSession(code, sessionId, new Date().toISOString());
+}
+
+// El cronómetro vive en la ficha del código (campo session_clock, en JSON).
+function readClock(record) {
+  try {
+    return JSON.parse(record?.session_clock || "null");
+  } catch (_error) {
+    return null;
+  }
 }
 
 async function validateDbAccessCode(rawCode) {
@@ -5146,6 +5214,16 @@ function createFirestoreAccessStore() {
     async getCode(code) {
       const row = await db.get(col("access_codes"), code);
       return row ? { ...row, code, expires_at: toIso(row.expires_at) } : null;
+    },
+    async saveClock(code, clock) {
+      await db.commit([
+        {
+          collection: col("access_codes"),
+          id: code,
+          set: { session_clock: JSON.stringify(clock) },
+          merge: true
+        }
+      ]);
     },
     async listActiveSessions(code) {
       const rows = await db.queryEqual(col("access_sessions"), { code, is_active: true });

@@ -313,6 +313,9 @@ elements.form.addEventListener("submit", async (event) => {
     return;
   }
   const text = elements.input.value.trim();
+  if (state.tutorSessionStarted && !state.avatarClosed) {
+    updateSessionTimer();
+  }
   if (state.avatarClosed) {
     showSessionAlert("Avatar cerrado", "La sesión terminó. Recarga la página para iniciar otra sesión.");
     return;
@@ -545,6 +548,7 @@ async function validateAccessCode(rawCode, showErrors) {
     updateEnergyNote(data.limits);
 
     state.accessGranted = true;
+    applySessionClock(data.clock);
     state.accessCode = data.code || code;
     if (data.student?.name && elements.studentName && !elements.studentName.value.trim()) {
       elements.studentName.value = data.student.name;
@@ -627,6 +631,7 @@ async function enterWithNovaPass(pass) {
     }
 
     state.accessGranted = true;
+    applySessionClock(data.clock);
     state.accessCode = data.code;
     state.accessSessionId = data.sessionId || state.accessSessionId;
     rememberAccessCode(state.accessCode);
@@ -648,6 +653,13 @@ async function enterWithNovaPass(pass) {
   } finally {
     setAccessBusy(false);
   }
+}
+
+// El servidor dice cuánto tiempo lleva la sesión: recargar o salir no reinicia el cronómetro.
+function applySessionClock(clock) {
+  state.sessionClock = clock?.minutes
+    ? { minutes: Number(clock.minutes), startedAt: Date.now() - Math.max(0, Number(clock.elapsedMs) || 0) }
+    : null;
 }
 
 function normalizeAccessCode(value) {
@@ -732,12 +744,11 @@ function startTutorSession(config) {
     return;
   }
   state.tutorSessionStarted = true;
-  state.sessionStartedAt = Date.now();
+  state.sessionStartedAt = state.sessionClock?.startedAt || Date.now();
   state.sessionWarned = false;
   // Una clase completa con el código comprado; en la Academia, el profesor acompaña una sola sección.
-  const sessionMinutes = state.academia ? 15 : 45;
+  const sessionMinutes = state.sessionClock?.minutes || (state.academia ? 15 : 45);
   state.sessionDurationMs = sessionMinutes * 60 * 1000;
-  elements.timerHint.textContent = elements.timerHint.textContent.replace(/\d+/, String(sessionMinutes));
 
   appendMessage(
     "assistant",
@@ -961,6 +972,15 @@ function startSessionTimer() {
   }, 1000);
 }
 
+// El navegador puede pausar la página en segundo plano: al volver se pone al día en el acto.
+for (const [target, eventName] of [[document, "visibilitychange"], [window, "pageshow"], [window, "focus"]]) {
+  target.addEventListener(eventName, () => {
+    if (state.tutorSessionStarted && !state.avatarClosed) {
+      updateSessionTimer();
+    }
+  });
+}
+
 function updateSessionTimer() {
   const elapsed = Date.now() - state.sessionStartedAt;
   const remaining = Math.max(0, state.sessionDurationMs - elapsed);
@@ -968,6 +988,13 @@ function updateSessionTimer() {
   const progress = Math.max(0, Math.min(100, (remaining / state.sessionDurationMs) * 100));
 
   elements.timerFill.style.width = `${progress}%`;
+  if (remaining > 60_000) {
+    const minutesLeft = Math.ceil(totalSeconds / 60);
+    const hint = `Te quedan ${minutesLeft} minutos. El tiempo sigue corriendo aunque salgas de esta página.`;
+    if (elements.timerHint.textContent !== hint) {
+      elements.timerHint.textContent = hint;
+    }
+  }
 
   if (!state.sessionWarned && remaining <= 60_000 && remaining > 0) {
     state.sessionWarned = true;
