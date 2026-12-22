@@ -56,8 +56,10 @@ const MIME_TYPES = {
 };
 
 const accessUsage = new Map();
+// El gasto lo controla la energía diaria (mensajes). El tope de entradas solo frena abusos: debe ser holgado,
+// porque cada vez que el estudiante abre la página cuenta como una entrada.
 const ACCESS_LIMITS = {
-  maxSessionsPerDay: Number(process.env.ACCESS_MAX_SESSIONS_PER_DAY || 3),
+  maxSessionsPerDay: Number(process.env.ACCESS_MAX_SESSIONS_PER_DAY || 20),
   maxMessagesPerDay: Number(process.env.ACCESS_MAX_MESSAGES_PER_DAY || 30),
   activeSessionTtlMs: Number(process.env.ACCESS_ACTIVE_SESSION_TTL_MS || 20 * 60 * 1000)
 };
@@ -3995,7 +3997,7 @@ function buildTutorConfig() {
       avatarAlt: "Avatar del profesor de matemáticas",
       chatEyebrow: "Aula interactiva",
       timerKicker: "Tiempo de trabajo",
-      timerHint: "Dispones de 15 minutos para trabajar con el avatar.",
+      timerHint: "Dispones de 45 minutos para trabajar con el avatar.",
       topicLabel: "Tema",
       goalLabel: "Objetivo",
       defaultTopic: "Álgebra y ecuaciones",
@@ -4039,7 +4041,7 @@ function buildTutorConfig() {
       avatarAlt: "Avatar de la profesora de ciencias sociales",
       chatEyebrow: "Aula interactiva",
       timerKicker: "Tiempo de trabajo",
-      timerHint: "Dispones de 15 minutos para trabajar con el avatar.",
+      timerHint: "Dispones de 45 minutos para trabajar con el avatar.",
       topicLabel: "Tema",
       goalLabel: "Objetivo",
       defaultTopic: "Historia de Colombia y ciudadanía",
@@ -4083,7 +4085,7 @@ function buildTutorConfig() {
       avatarAlt: "Avatar of Miss Emily, English and French teacher",
       chatEyebrow: "Interactive classroom",
       timerKicker: "Work time",
-      timerHint: "You have 15 minutes to work with the avatar.",
+      timerHint: "You have 45 minutes to work with the avatar.",
       topicLabel: "Topic",
       goalLabel: "Goal",
       defaultTopic: "English and French",
@@ -4127,7 +4129,7 @@ function buildTutorConfig() {
       avatarAlt: "Avatar del profesor de ciencias naturales y química",
       chatEyebrow: "Aula interactiva",
       timerKicker: "Tiempo de trabajo",
-      timerHint: "Dispones de 15 minutos para trabajar con el avatar.",
+      timerHint: "Dispones de 45 minutos para trabajar con el avatar.",
       topicLabel: "Tema",
       goalLabel: "Objetivo",
       defaultTopic: "Ciencias naturales y química",
@@ -4173,7 +4175,7 @@ function buildTutorConfig() {
       avatarAlt: "Avatar del profesor de tecnología, programación y robótica",
       chatEyebrow: "Aula interactiva",
       timerKicker: "Tiempo de trabajo",
-      timerHint: "Dispones de 15 minutos para trabajar con el avatar.",
+      timerHint: "Dispones de 45 minutos para trabajar con el avatar.",
       topicLabel: "Tema",
       goalLabel: "Objetivo",
       defaultTopic: "Programación y robótica",
@@ -4217,7 +4219,7 @@ function buildTutorConfig() {
       avatarAlt: "Avatar del profesor de lectura crítica y filosofía",
       chatEyebrow: "Aula interactiva",
       timerKicker: "Tiempo de trabajo",
-      timerHint: "Dispones de 15 minutos para trabajar con el avatar.",
+      timerHint: "Dispones de 45 minutos para trabajar con el avatar.",
       topicLabel: "Tema",
       goalLabel: "Objetivo",
       defaultTopic: "Lectura crítica y argumentación",
@@ -4266,7 +4268,7 @@ function buildTutorConfig() {
     avatarAlt: hybridPhysicsMathTutor ? "Avatar del profesor de física y matemáticas" : "Avatar del profesor de física",
     chatEyebrow: "Aula interactiva",
     timerKicker: "Tiempo de trabajo",
-    timerHint: "Dispones de 15 minutos para trabajar con el avatar.",
+    timerHint: "Dispones de 45 minutos para trabajar con el avatar.",
     topicLabel: "Tema",
     goalLabel: "Objetivo",
     defaultTopic: hybridPhysicsMathTutor ? "Leyes de Newton o funciones" : "Leyes de Newton",
@@ -4325,6 +4327,9 @@ function getSubjectMode() {
   return "physics";
 }
 
+const SESSION_TAKEN_ERROR =
+  "Tu profesor se abrió en otro dispositivo o ventana. Recarga esta página para continuar aquí.";
+
 async function startTutorAccessSession(rawCode, rawSessionId) {
   if (isDatabaseConfigured()) {
     return startDbAccessSession(rawCode, rawSessionId);
@@ -4344,14 +4349,8 @@ function startMemoryTutorAccessSession(rawCode, rawSessionId) {
   const record = getAccessUsageRecord(baseValidation.code);
   clearExpiredActiveSession(record, now);
 
-  if (record.activeSessionId && record.activeSessionId !== sessionId) {
-    return {
-      valid: false,
-      error: "Este código ya está siendo usado en otra sesión. Cierra la sesión anterior o espera unos minutos."
-    };
-  }
-
-  if (!record.activeSessionId) {
+  // El último dispositivo que entra gana: la sesión anterior queda cerrada.
+  if (record.activeSessionId !== sessionId) {
     if (record.sessionsToday >= ACCESS_LIMITS.maxSessionsPerDay) {
       return {
         valid: false,
@@ -4399,12 +4398,10 @@ function registerMemoryAccessMessage(accessPayload, units = 1) {
   const record = getAccessUsageRecord(baseValidation.code);
   clearExpiredActiveSession(record, now);
 
-  if (record.activeSessionId !== sessionId) {
-    return {
-      valid: false,
-      error: "Este código está activo en otra sesión o la sesión venció. Ingresa nuevamente tu código."
-    };
+  if (record.activeSessionId && record.activeSessionId !== sessionId) {
+    return { valid: false, error: SESSION_TAKEN_ERROR };
   }
+  record.activeSessionId = sessionId; // si estuvo inactivo y nadie más entró, sigue donde iba
 
   if (record.messagesToday + units > ACCESS_LIMITS.maxMessagesPerDay) {
     return {
@@ -4755,14 +4752,6 @@ async function startDbAccessSession(rawCode, rawSessionId) {
   const sessionId = normalizeSessionId(rawSessionId) || randomUUID();
   const limits = getAccessLimitsFromCodeRow(baseValidation.record);
   const activeSessions = await getDbActiveSessions(baseValidation.code, now);
-  const otherActiveSession = activeSessions.find((session) => session.id !== sessionId);
-  if (otherActiveSession) {
-    return {
-      valid: false,
-      error: "Este código ya está siendo usado en otra sesión. Cierra la sesión anterior o espera unos minutos."
-    };
-  }
-
   const usage = await accessStore.getUsage(baseValidation.code, getAccessDayKey());
   const hasCurrentActiveSession = activeSessions.some((session) => session.id === sessionId);
   if (!hasCurrentActiveSession && usage.sessions_count >= limits.maxSessionsPerDay) {
@@ -4775,6 +4764,14 @@ async function startDbAccessSession(rawCode, rawSessionId) {
   const nextUsage = hasCurrentActiveSession
     ? usage
     : await accessStore.addUsage(baseValidation.code, getAccessDayKey(), usage, { sessions: 1, messages: 0 });
+
+  // El último dispositivo que entra gana: se cierran las otras sesiones de este código (una sola a la vez).
+  // Así el botón del correo siempre abre, aunque la sesión anterior no se haya cerrado bien.
+  await Promise.all(
+    activeSessions
+      .filter((session) => session.id !== sessionId)
+      .map((session) => accessStore.updateSession(session.id, { is_active: false, ended_at: now.toISOString() }))
+  );
 
   await accessStore.saveSession({
     id: sessionId,
@@ -4815,11 +4812,8 @@ async function registerDbAccessMessage(accessPayload, units = 1) {
   const limits = getAccessLimitsFromCodeRow(baseValidation.record);
   const activeSessions = await getDbActiveSessions(baseValidation.code, now);
   const currentSession = activeSessions.find((session) => session.id === sessionId);
-  if (!currentSession) {
-    return {
-      valid: false,
-      error: "Este código está activo en otra sesión o la sesión venció. Ingresa nuevamente tu código."
-    };
+  if (!currentSession && activeSessions.length) {
+    return { valid: false, error: SESSION_TAKEN_ERROR };
   }
 
   const usage = await accessStore.getUsage(baseValidation.code, getAccessDayKey());
@@ -4831,10 +4825,12 @@ async function registerDbAccessMessage(accessPayload, units = 1) {
   }
 
   const nextUsage = await accessStore.addUsage(baseValidation.code, getAccessDayKey(), usage, { sessions: 0, messages: units });
-  await accessStore.updateSession(sessionId, {
-    last_seen_at: now.toISOString(),
-    is_active: true
-  });
+  if (currentSession) {
+    await accessStore.updateSession(sessionId, { last_seen_at: now.toISOString(), is_active: true });
+  } else {
+    // Volvió después de una pausa larga y nadie más está usando el código: sigue donde iba.
+    await accessStore.saveSession({ id: sessionId, code, last_seen_at: now.toISOString(), ended_at: null, is_active: true });
+  }
 
   return { valid: true, limits: buildDbLimitSummary(nextUsage, limits, now) };
 }
@@ -4898,7 +4894,8 @@ async function getDbActiveSessions(code, now) {
 
 function getAccessLimitsFromCodeRow(record) {
   return {
-    maxSessionsPerDay: Number(record?.max_sessions_per_day || ACCESS_LIMITS.maxSessionsPerDay),
+    // Los códigos viejos guardaron 3 entradas al día, que bloqueaban a un estudiante normal.
+    maxSessionsPerDay: Math.max(Number(record?.max_sessions_per_day) || 0, ACCESS_LIMITS.maxSessionsPerDay),
     maxMessagesPerDay: Number(record?.max_messages_per_day || ACCESS_LIMITS.maxMessagesPerDay)
   };
 }

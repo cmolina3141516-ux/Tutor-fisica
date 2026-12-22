@@ -24,7 +24,7 @@ const state = {
   shouldSubmitAfterRecognition: false,
   voicePaused: false,
   isSpeaking: false,
-  sessionDurationMs: 15 * 60 * 1000,
+  sessionDurationMs: 45 * 60 * 1000, // en la Academia de Nova School son 15 (startTutorSession)
   sessionStartedAt: Date.now(),
   sessionTimerId: null,
   sessionWarned: false,
@@ -378,7 +378,7 @@ async function bootstrap() {
   elements.chatEyebrow.textContent = config.chatEyebrow || "Aula interactiva";
   elements.chatTitle.textContent = `Sesión con ${state.tutorName}`;
   elements.timerKicker.textContent = config.timerKicker || "Tiempo de trabajo";
-  elements.timerHint.textContent = config.timerHint || "Dispones de 15 minutos para trabajar con el avatar.";
+  elements.timerHint.textContent = config.timerHint || "Dispones de 45 minutos para trabajar con el avatar.";
   elements.topicLabel.textContent = config.topicLabel || "Tema";
   elements.goalLabel.textContent = config.goalLabel || "Objetivo";
   elements.topic.value = config.defaultTopic || elements.topic.value;
@@ -441,7 +441,7 @@ function normalizeTutorConfig(config) {
     avatarAlt: "Avatar of Miss Emily, English and French teacher",
     chatEyebrow: "Interactive classroom",
     timerKicker: "Work time",
-    timerHint: "You have 15 minutes to work with the avatar.",
+    timerHint: "You have 45 minutes to work with the avatar.",
     topicLabel: "Topic",
     goalLabel: "Goal",
     defaultTopic: "English and French",
@@ -489,11 +489,9 @@ async function initializeAccessGate() {
   restoreNovaAcademia();
   const codeFromUrl = params.get("code") || params.get("access");
   const storedCode = readStoredAccessCode();
-  const storedSessionId = window.sessionStorage.getItem(ACCESS_SESSION_STORAGE_KEY);
+  // Cada carga abre una sesión nueva (no se reutiliza la anterior): al recargar, el aviso de cierre de la
+  // página vieja puede llegar después y cerraría la sesión recién abierta.
   const preferredCode = codeFromUrl || storedCode || "";
-  if (storedSessionId) {
-    state.accessSessionId = storedSessionId;
-  }
 
   if (preferredCode && elements.accessCodeInput) {
     elements.accessCodeInput.value = preferredCode;
@@ -735,6 +733,10 @@ function startTutorSession(config) {
   state.tutorSessionStarted = true;
   state.sessionStartedAt = Date.now();
   state.sessionWarned = false;
+  // Una clase completa con el código comprado; en la Academia, el profesor acompaña una sola sección.
+  const sessionMinutes = state.academia ? 15 : 45;
+  state.sessionDurationMs = sessionMinutes * 60 * 1000;
+  elements.timerHint.textContent = elements.timerHint.textContent.replace(/\d+/, String(sessionMinutes));
 
   appendMessage(
     "assistant",
@@ -942,7 +944,7 @@ function closeAvatarSession() {
   if (state.isRecording) {
     state.recognition?.stop();
   }
-  showSessionAlert("Sesión finalizada", "Se agotaron los 15 minutos. El avatar se ha cerrado.");
+  showSessionAlert("Sesión finalizada", `Se agotaron los ${state.sessionDurationMs / 60000} minutos. Recarga la página para seguir.`);
   notifyNovaParent("session-ended");
 }
 
